@@ -95,6 +95,13 @@ namespace Streamarr.Core.Test.Creators
             Mocker.GetMock<ICreatorService>().Verify(s => s.GetMonitoredCreators(), Times.Once);
         }
 
+        [TestCase(null, true)]
+        [TestCase(1, false)]
+        public void should_only_reset_schedule_when_refreshing_all_creators(int? creatorId, bool expected)
+        {
+            Assert.That(new RefreshCreatorCommand { CreatorId = creatorId }.UpdateScheduledTask, Is.EqualTo(expected));
+        }
+
         // ── Channel skipping ──────────────────────────────────────────────────
 
         [Test]

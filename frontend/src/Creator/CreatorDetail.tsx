@@ -40,7 +40,7 @@ function CreatorDetail({ match }: Props) {
   const creatorId = creator?.id ?? 0;
   const { data: channels, isLoading: channelsLoading, refetch: refetchChannels } =
     useCreatorChannels(creatorId);
-  const { data: content, isLoading: contentLoading } =
+  const { data: content, isLoading: contentLoading, refetch: refetchContent } =
     useCreatorContent(creatorId);
 
   const { deleteCreator, isDeleting } = useDeleteCreator(creatorId);
@@ -52,15 +52,16 @@ function CreatorDetail({ match }: Props) {
   const isRescanning = useCommandExecuting(CommandNames.RescanCreator);
   const isCheckingLive = useCommandExecuting(CommandNames.CheckLiveStreams);
 
-  // When any refresh command finishes, re-fetch channel data so server-side
-  // changes (e.g. membershipStatus) are reflected without relying on SignalR.
+  // When any refresh command finishes, re-fetch channel and content data so
+  // server-side changes are reflected without relying on SignalR.
   const prevRefreshingRef = useRef(false);
   useEffect(() => {
     if (prevRefreshingRef.current && !isRefreshing) {
       refetchChannels();
+      refetchContent();
     }
     prevRefreshingRef.current = isRefreshing;
-  }, [isRefreshing, refetchChannels]);
+  }, [isRefreshing, refetchChannels, refetchContent]);
 
   // Channel ordering — local ordered list derived from server data
   const orderedChannels = useMemo(

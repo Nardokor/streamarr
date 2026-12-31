@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using NLog;
+using Streamarr.Core.Datastore.Events;
 using Streamarr.Core.Messaging.Events;
 
 namespace Streamarr.Core.Content
@@ -102,7 +103,16 @@ namespace Streamarr.Core.Content
 
         public void AddContents(List<Content> contents)
         {
+            if (contents.Count == 0)
+            {
+                return;
+            }
+
             _repo.InsertMany(contents);
+
+            // InsertMany publishes no model events, so open pages would never learn about the new
+            // items. Clients reload the whole list on any content event, so one is enough.
+            _eventAggregator.PublishEvent(new ModelEvent<Content>(contents[0], ModelAction.Created));
         }
 
         public Content UpdateContent(Content content)

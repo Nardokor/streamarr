@@ -146,7 +146,7 @@ namespace Streamarr.Core.Import
                 });
             }
 
-            _commandQueueManager.Push(new DownloadContentCommand { ContentId = content.Id });
+            _commandQueueManager.Push(new DownloadContentCommand { ContentId = content.Id, IsLive = content.ContentType == ContentType.Live });
 
             _logger.Info("Queued manual URL import '{0}' for creator '{1}'", content.Title, creator.Title);
 

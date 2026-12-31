@@ -28,6 +28,10 @@ namespace Streamarr.Core.Messaging.Commands
         public virtual bool IsExclusive => false;
         public virtual bool IsLongRunning => false;
 
+        // Commands in the same group share a limit on how many run at once; see CommandQueueManager.
+        // The rest wait in the queue without occupying a worker thread.
+        public virtual string ConcurrencyGroup => null;
+
         public string Name { get; private set; }
         public DateTime? LastExecutionTime { get; set; }
         public DateTime? LastStartTime { get; set; }

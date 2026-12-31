@@ -15,6 +15,7 @@ namespace Streamarr.Core.Content
         List<Content> GetAllDownloaded();
         List<Content> GetAllDownloadedOrMirrored();
         List<Content> GetAllDownloading();
+        List<Content> GetAllQueued();
         List<Content> GetAllLiveNow();
         List<Content> GetUpcomingBetween(DateTime startUtc, DateTime endUtc);
         List<Content> GetAllRecording();
@@ -75,6 +76,11 @@ namespace Streamarr.Core.Content
         public List<Content> GetAllDownloading()
         {
             return Query(c => c.Status == ContentStatus.Downloading);
+        }
+
+        public List<Content> GetAllQueued()
+        {
+            return Query(c => c.Status == ContentStatus.Queued);
         }
 
         public List<Content> GetAllRecording()

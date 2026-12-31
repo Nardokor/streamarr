@@ -118,6 +118,7 @@ function WantedMissing() {
                           executeCommand({
                             name: CommandNames.DownloadContent,
                             contentId: item.id,
+                            isLive: item.contentType === 'live',
                           })
                         }
                       />

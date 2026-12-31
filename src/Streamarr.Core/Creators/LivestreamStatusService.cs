@@ -233,7 +233,7 @@ namespace Streamarr.Core.Creators
 
                 if (shouldQueueRecording)
                 {
-                    _commandQueueManager.Push(new DownloadContentCommand { ContentId = content.Id });
+                    _commandQueueManager.Push(new DownloadContentCommand { ContentId = content.Id, IsLive = true });
                 }
             }
         }

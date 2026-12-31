@@ -11,6 +11,12 @@ namespace Streamarr.Core.Messaging.Commands
         private readonly object _mutex = new object();
         private readonly List<CommandModel> _items;
 
+        // How many commands of a concurrency group may run at once.
+        public Func<string, int> GroupLimit { get; set; } = _ => int.MaxValue;
+
+        // How many long-running commands may run at once, so some threads are always left for others.
+        public Func<int> LongRunningLimit { get; set; } = () => int.MaxValue;
+
         public CommandQueue()
         {
             _items = new List<CommandModel>();
@@ -47,14 +53,10 @@ namespace Streamarr.Core.Messaging.Commands
 
         public List<CommandModel> All()
         {
-            List<CommandModel> rval = null;
-
             lock (_mutex)
             {
-                rval = _items;
+                return new List<CommandModel>(_items);
             }
-
-            return rval;
         }
 
         public CommandModel Find(int id)
@@ -144,6 +146,21 @@ namespace Streamarr.Core.Messaging.Commands
             }
         }
 
+        private Func<Command, bool> GetLimiter(List<CommandModel> startedCommands)
+        {
+            var longRunning = startedCommands.Count(c => c.Body.IsLongRunning);
+            var longRunningFull = longRunning > 0 && longRunning >= LongRunningLimit();
+
+            var fullGroups = startedCommands.Where(c => c.Body.ConcurrencyGroup != null)
+                                            .GroupBy(c => c.Body.ConcurrencyGroup)
+                                            .Where(g => g.Count() >= GroupLimit(g.Key))
+                                            .Select(g => g.Key)
+                                            .ToHashSet();
+
+            return command => (command.IsLongRunning && longRunningFull) ||
+                              (command.ConcurrencyGroup != null && fullGroups.Contains(command.ConcurrencyGroup));
+        }
+
         private bool TryGet(out CommandModel item)
         {
             var rval = true;
@@ -160,7 +177,10 @@ namespace Streamarr.Core.Messaging.Commands
                     var startedCommands = _items.Where(c => c.Status == CommandStatus.Started)
                                                 .ToList();
 
-                    var localItem = _items.Where(c =>
+                    var isHeldBack = GetLimiter(startedCommands);
+
+                    var localItem = _items.Where(c => c.Status == CommandStatus.Queued && !isHeldBack(c.Body))
+                                          .Where(c =>
                                           {
                                               // If an executing command requires disk access don't return a command that
                                               // requires disk access. A lower priority or later queued task could be returned

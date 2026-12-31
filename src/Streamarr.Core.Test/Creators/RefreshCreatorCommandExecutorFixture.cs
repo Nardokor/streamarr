@@ -102,6 +102,22 @@ namespace Streamarr.Core.Test.Creators
             Assert.That(new RefreshCreatorCommand { CreatorId = creatorId }.UpdateScheduledTask, Is.EqualTo(expected));
         }
 
+        [Test]
+        public void should_only_sync_channels_on_the_requested_platform()
+        {
+            var other = new Channel { Id = 11, CreatorId = 1, Title = "Other", Platform = PlatformType.Fourthwall, PlatformUrl = "https://example.party/", Monitored = true };
+            var otherSource = new Mock<IMetadataSource>();
+            otherSource.Setup(s => s.GetChannelMetadata(It.IsAny<string>())).Returns(new ChannelMetadataResult());
+
+            Mocker.GetMock<IMetadataSourceFactory>().Setup(f => f.GetByPlatform(PlatformType.Fourthwall)).Returns(otherSource.Object);
+            Mocker.GetMock<IChannelService>().Setup(s => s.GetByCreatorId(_creator.Id)).Returns(new List<Channel> { _channel, other });
+
+            Subject.Execute(new RefreshCreatorCommand { CreatorId = 1, Platform = PlatformType.Fourthwall });
+
+            otherSource.Verify(s => s.GetNewContent("https://example.party/", It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()), Times.Once);
+            _sourceStub.Verify(s => s.GetNewContent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()), Times.Never);
+        }
+
         // ── Channel skipping ──────────────────────────────────────────────────
 
         [Test]

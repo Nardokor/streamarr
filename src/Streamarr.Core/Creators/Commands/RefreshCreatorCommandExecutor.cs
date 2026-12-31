@@ -66,7 +66,9 @@ namespace Streamarr.Core.Creators.Commands
 
             // Fetch channels once per creator to avoid redundant DB calls
             var creatorsWithChannels = creators
-                .Select(c => (Creator: c, Channels: _channelService.GetByCreatorId(c.Id)))
+                .Select(c => (Creator: c, Channels: _channelService.GetByCreatorId(c.Id)
+                    .Where(ch => message.Platform == null || ch.Platform == message.Platform)
+                    .ToList()))
                 .ToList();
 
             // Avatar refresh: order doesn't matter
@@ -75,7 +77,12 @@ namespace Streamarr.Core.Creators.Commands
                 try
                 {
                     _logger.Info("Refreshing creator '{0}'", creator.Title);
-                    RefreshAvatar(creator, channels);
+
+                    // The avatar comes from the creator's first channel, which may not be among these.
+                    if (message.Platform == null)
+                    {
+                        RefreshAvatar(creator, channels);
+                    }
                 }
                 catch (Exception ex)
                 {

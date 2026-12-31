@@ -7,6 +7,9 @@ namespace Streamarr.Core.Creators.Commands
     {
         public int? CreatorId { get; set; }
 
+        // Limits the refresh to one of the creator's channels.
+        public int? ChannelId { get; set; }
+
         // Limits the refresh to channels on one platform.
         public PlatformType? Platform { get; set; }
 
@@ -14,7 +17,7 @@ namespace Streamarr.Core.Creators.Commands
 
         // Webhooks and manual syncs refresh one creator at a time. They must not postpone
         // the scheduled refresh of all creators, or it never runs.
-        public override bool UpdateScheduledTask => !CreatorId.HasValue && !Platform.HasValue;
+        public override bool UpdateScheduledTask => !CreatorId.HasValue && !ChannelId.HasValue && !Platform.HasValue;
 
         public override string CompletionMessage => "Completed";
     }

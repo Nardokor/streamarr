@@ -52,6 +52,12 @@ function CreatorDetail({ match }: Props) {
   const executeCommand = useExecuteCommand();
   const isRefreshing = useCommandExecuting(CommandNames.RefreshCreator, {
     creatorId,
+    channelId: null,
+    platform: null,
+  });
+  // Also true while only some of the channels are refreshing
+  const isRefreshingAny = useCommandExecuting(CommandNames.RefreshCreator, {
+    creatorId,
   });
   const isDownloading = useCommandExecuting(CommandNames.DownloadMissingContent);
   const isRescanning = useCommandExecuting(CommandNames.RescanCreator);
@@ -62,12 +68,12 @@ function CreatorDetail({ match }: Props) {
   // without relying on SignalR.
   const prevRefreshingRef = useRef(false);
   useEffect(() => {
-    if (prevRefreshingRef.current && !isRefreshing) {
+    if (prevRefreshingRef.current && !isRefreshingAny) {
       refetchChannels();
       refetchContent();
     }
-    prevRefreshingRef.current = isRefreshing;
-  }, [isRefreshing, refetchChannels, refetchContent]);
+    prevRefreshingRef.current = isRefreshingAny;
+  }, [isRefreshingAny, refetchChannels, refetchContent]);
 
   // Channel ordering — local ordered list derived from server data
   const orderedChannels = useMemo(

@@ -146,6 +146,11 @@ const matchesCommand = (
       return true;
     }
 
+    // Null only matches commands that don't have this value; the API leaves it out.
+    if (constraintValue === null) {
+      return commandValue == null;
+    }
+
     if (Array.isArray(constraintValue) && Array.isArray(commandValue)) {
       return constraintValue.every((value) => commandValue.includes(value));
     }

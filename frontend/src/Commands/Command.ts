@@ -25,6 +25,8 @@ export interface BaseCommandBody {
   trigger: string;
   suppressMessages: boolean;
   creatorId?: number;
+  channelId?: number | null;
+  platform?: string | null;
   contentId?: number;
 }
 

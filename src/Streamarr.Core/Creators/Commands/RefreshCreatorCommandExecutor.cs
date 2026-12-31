@@ -300,14 +300,9 @@ namespace Streamarr.Core.Creators.Commands
                             backfillItems.Add(existing);
                         }
 
-                        // A recorded live stream that has since been archived on the platform becomes a VOD.
-                        // Covers both Live and Upcoming — the latter can get stuck if the race condition
-                        // in LivestreamStatusService fired before the DB was updated to ContentType.Live.
-                        if ((existing.ContentType == ContentType.Live || existing.ContentType == ContentType.Upcoming) && item.ContentType == ContentType.Vod)
+                        if (UpdateKnownContent(existing, item))
                         {
-                            existing.ContentType = ContentType.Vod;
                             _contentService.UpdateContent(existing);
-                            _logger.Debug("Content '{0}' transitioned from Live to Vod after archiving", existing.Title);
                         }
 
                         continue;
@@ -540,7 +535,14 @@ namespace Streamarr.Core.Creators.Commands
             }
             catch (Exception ex)
             {
-                _logger.Error(ex, "Failed to sync channel '{0}'", channel.Title);
+                if (ex is ChannelUnavailableException)
+                {
+                    _logger.Warn("Could not sync channel '{0}': {1}", channel.Title, ex.Message);
+                }
+                else
+                {
+                    _logger.Error(ex, "Failed to sync channel '{0}'", channel.Title);
+                }
 
                 // Record the re-probe attempt even on failure so a persistent sync error
                 // doesn't cause the inaccessible re-probe to hammer channels every run.
@@ -560,6 +562,55 @@ namespace Streamarr.Core.Creators.Commands
             {
                 _logger.Warn(ex, "Failed to check livestream status for channel '{0}'", channel.Title);
             }
+        }
+
+        // Brings a known item up to date with the platform. Titles change, and YouTube describes a
+        // stream that was created without a start time like a finished one until it goes live.
+        private bool UpdateKnownContent(Content.Content existing, ContentMetadataResult item)
+        {
+            var changed = false;
+
+            if (!string.IsNullOrWhiteSpace(item.Title) && item.Title != existing.Title)
+            {
+                existing.Title = item.Title;
+                changed = true;
+            }
+
+            // With a file, the length it had when downloaded is what retention compares against to
+            // notice that a video was cut afterwards.
+            if (item.Duration > TimeSpan.Zero &&
+                item.Duration != existing.Duration &&
+                (existing.ContentFileId == 0 || (existing.Duration ?? TimeSpan.Zero) == TimeSpan.Zero))
+            {
+                existing.Duration = item.Duration;
+                changed = true;
+            }
+
+            var isStream = item.ContentType is ContentType.Live or ContentType.Upcoming;
+            var wasStream = existing.ContentType is ContentType.Live or ContentType.Upcoming;
+            var isBusy = existing.Status is ContentStatus.Queued or ContentStatus.Downloading or ContentStatus.Processing;
+
+            // Archived streams become VODs. The other way round, leave alone what we already have or
+            // are fetching. No other change of type is trustworthy: some sources only know "video".
+            if (item.ContentType != existing.ContentType &&
+                ((wasStream && item.ContentType == ContentType.Vod) ||
+                 (isStream && existing.ContentFileId == 0 && !isBusy)))
+            {
+                _logger.Info("'{0}' changed from {1} to {2}", existing.Title, existing.ContentType, item.ContentType);
+                existing.ContentType = item.ContentType;
+                changed = true;
+            }
+
+            if (item.ContentType == existing.ContentType &&
+                (isStream || item.ContentType == ContentType.Vod) &&
+                item.AirDateUtc.HasValue &&
+                item.AirDateUtc != existing.AirDateUtc)
+            {
+                existing.AirDateUtc = item.AirDateUtc;
+                changed = true;
+            }
+
+            return changed;
         }
 
         private bool CanWatchAny(IMetadataSource source, List<Content.Content> membersContent, out bool rateLimited)

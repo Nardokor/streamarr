@@ -79,6 +79,39 @@ namespace Streamarr.Core.Test.Download
             ExceptionVerification.ExpectedWarns(1);
         }
 
+        // ── Members-only listing ──────────────────────────────────────────────
+
+        private void GivenMembersPlaylist(ProcessOutput output)
+        {
+            Mocker.GetMock<IProcessProvider>()
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("list=UUMOabc\"") && a.Contains("--flat-playlist")), null, It.IsAny<TimeSpan>()))
+                  .Returns(output);
+        }
+
+        [Test]
+        public void should_list_members_only_videos()
+        {
+            GivenMembersPlaylist(OkOutput("{\"id\":\"m1\",\"title\":\"One\"}", "{\"id\":\"m2\",\"title\":\"Two\"}"));
+
+            Subject.GetMembersOnlyVideos("UCabc").Select(v => v.Id).Should().Equal("m1", "m2");
+        }
+
+        [Test]
+        public void should_return_nothing_for_a_channel_without_members_videos()
+        {
+            GivenMembersPlaylist(ErrorOutput(1, "ERROR: [youtube:tab] UUMOabc: YouTube said: The playlist does not exist."));
+
+            Subject.GetMembersOnlyVideos("UCabc").Should().BeEmpty();
+        }
+
+        [Test]
+        public void should_throw_when_members_listing_fails()
+        {
+            GivenMembersPlaylist(ErrorOutput(1, "ERROR: timed out"));
+
+            Assert.Throws<InvalidOperationException>(() => Subject.GetMembersOnlyVideos("UCabc"));
+        }
+
         // ── IsAvailable ───────────────────────────────────────────────────────
 
         [Test]

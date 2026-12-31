@@ -19,7 +19,8 @@ namespace Streamarr.Core.MetadataSource.YouTube
         // How many recent videos to fetch via full metadata for membership detection.
         // Full metadata (non-flat) is required; flat-playlist does not return members-only
         // video entries in YouTube's browse API response even when authenticated.
-        private const int MembersScanLimit = 200;
+        // How many members-only videos to list once a channel's older ones are known.
+        private const int RecentMembersLimit = 50;
 
         // Full YouTube URL (youtube.com or youtu.be)
         private static readonly Regex YouTubeUrlRegex = new Regex(
@@ -274,14 +275,9 @@ namespace Streamarr.Core.MetadataSource.YouTube
 
             _logger.Info("Initial sync: {0} public item(s) for {1}", result.Count, platformUrl);
 
-            if (checkMembership && !string.IsNullOrWhiteSpace(Settings.CookiesFilePath))
+            if (checkMembership)
             {
-                var seen = new HashSet<string>(result.Select(r => r.PlatformContentId), StringComparer.OrdinalIgnoreCase);
-                result.AddRange(FetchMembershipContent(platformUrl, seen, membersSince));
-            }
-            else if (checkMembership)
-            {
-                _logger.Info("Membership check skipped for {0} — no cookie file configured", platformUrl);
+                AddMembersContent(platformId, platformUrl, result, membersSince);
             }
 
             return result;
@@ -301,13 +297,13 @@ namespace Streamarr.Core.MetadataSource.YouTube
             catch (Exception ex)
             {
                 _logger.Warn(ex, "RSS fetch failed for '{0}' — falling back to playlist API", platformUrl);
-                return GetIncrementalSyncViaApi(platformId, platformUrl, since, checkMembership);
+                return GetIncrementalSyncViaApi(platformId, platformUrl, since, checkMembership, membersSince);
             }
 
             if (!rssIds.Any())
             {
                 _logger.Warn("RSS returned no IDs for '{0}' — falling back to playlist API", platformUrl);
-                return GetIncrementalSyncViaApi(platformId, platformUrl, since, checkMembership);
+                return GetIncrementalSyncViaApi(platformId, platformUrl, since, checkMembership, membersSince);
             }
 
             _logger.Info("RSS: {0} recent ID(s) for {1}", rssIds.Count, platformUrl);
@@ -315,14 +311,9 @@ namespace Streamarr.Core.MetadataSource.YouTube
             var videoDetails = _youTubeApiClient.GetVideoDetails(Settings.ApiKey, rssIds);
             var result = videoDetails.Select(v => MapToContentMetadata(v, publishedAt: null)).ToList();
 
-            if (checkMembership && !string.IsNullOrWhiteSpace(Settings.CookiesFilePath))
+            if (checkMembership)
             {
-                var seen = new HashSet<string>(result.Select(r => r.PlatformContentId), StringComparer.OrdinalIgnoreCase);
-                result.AddRange(FetchMembershipContent(platformUrl, seen, membersSince));
-            }
-            else if (checkMembership)
-            {
-                _logger.Info("Membership check skipped for {0} — no cookie file configured", platformUrl);
+                AddMembersContent(platformId, platformUrl, result, membersSince);
             }
 
             return result;
@@ -360,14 +351,9 @@ namespace Streamarr.Core.MetadataSource.YouTube
                 result.AddRange(rssDetails.Select(v => MapToContentMetadata(v, null)));
             }
 
-            if (checkMembership && !string.IsNullOrWhiteSpace(Settings.CookiesFilePath))
+            if (checkMembership)
             {
-                var seen = new HashSet<string>(result.Select(r => r.PlatformContentId), StringComparer.OrdinalIgnoreCase);
-                result.AddRange(FetchMembershipContent(platformUrl, seen, membersSince));
-            }
-            else if (checkMembership)
-            {
-                _logger.Info("Membership check skipped for {0} — no cookie file configured", platformUrl);
+                AddMembersContent(platformId, platformUrl, result, membersSince);
             }
 
             return result;
@@ -394,96 +380,80 @@ namespace Streamarr.Core.MetadataSource.YouTube
             }
         }
 
-        // Fetches members-only content by doing a full-metadata yt-dlp listing of the channel's
-        // /videos tab with the cookie file. Full metadata (without --flat-playlist) causes yt-dlp
-        // to visit each video page individually, which correctly populates the availability field
-        // to "subscriber_only" for members-only videos. Flat-playlist mode does NOT include
-        // members-only video entries in YouTube's browse API response, even when authenticated.
-        // No --dateafter is passed: the MembersScanLimit cap is sufficient, and a date filter
-        // anchored to the last sync would miss videos posted before that timestamp.
-        private List<ContentMetadataResult> FetchMembershipContent(string platformUrl, HashSet<string> alreadySeen, DateTime? membersSince = null)
+        // Adds the channel's members-only videos to the result, and flags those already in it. Listing
+        // them says nothing about access; the caller probes that.
+        // membersSince is null until the channel has any known members-only video.
+        private void AddMembersContent(string platformId, string platformUrl, List<ContentMetadataResult> result, DateTime? membersSince)
         {
-            // Full metadata (no --flat-playlist) so yt-dlp visits each video page and correctly
-            // reports availability: "subscriber_only". Flat-playlist never includes members content.
-            // membersSince is (last known members video date - 2 days); null on first scan so we
-            // get all historical members content regardless of upload date.
-            var dateAfter = membersSince.HasValue
-                ? membersSince.Value.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)
-                : null;
-
-            _logger.Info("Members scan for {0} (dateAfter={1})", platformUrl, dateAfter ?? "none");
-
-            var allVideos = _ytDlpClient.GetChannelVideosFull(
-                platformUrl,
-                limit: MembersScanLimit,
-                dateAfter: dateAfter,
-                cookiesFilePath: Settings.CookiesFilePath);
-
-            var newMembersVideos = allVideos
-                .Where(v => !string.IsNullOrWhiteSpace(v.Id)
-                         && !alreadySeen.Contains(v.Id)
-                         && IsMembersOnlyAvailability(v.Availability))
-                .ToList();
-
-            if (newMembersVideos.Any())
+            // Without cookies none of it can ever be downloaded.
+            if (string.IsNullOrWhiteSpace(Settings.CookiesFilePath))
             {
-                _logger.Info("{0} members-only video(s) found for {1}", newMembersVideos.Count, platformUrl);
-            }
-            else
-            {
-                _logger.Info("No new members-only videos found for {0} ({1} total checked, availability field present on {2})",
-                    platformUrl,
-                    allVideos.Count,
-                    allVideos.Count(v => !string.IsNullOrWhiteSpace(v.Availability)));
+                _logger.Debug("Members-only content skipped for {0} — no cookie file configured", platformUrl);
+                return;
             }
 
-            return newMembersVideos
-                .Select(v => MapYtDlpToContentMetadata(v, isMembers: true))
-                .ToList();
+            List<YtDlpVideoInfo> videos;
+            try
+            {
+                videos = _ytDlpClient.GetMembersOnlyVideos(platformId, membersSince.HasValue ? RecentMembersLimit : null);
+            }
+            catch (Exception ex)
+            {
+                // Public content must still sync.
+                _logger.Warn(ex, "Failed to list members-only videos for {0}", platformUrl);
+                return;
+            }
+
+            videos = videos.Where(v => !string.IsNullOrWhiteSpace(v.Id)).ToList();
+            if (!videos.Any())
+            {
+                return;
+            }
+
+            var known = result.ToLookup(r => r.PlatformContentId);
+            foreach (var item in videos.SelectMany(v => known[v.Id]))
+            {
+                item.IsMembers = true;
+            }
+
+            var missing = videos.Where(v => !known.Contains(v.Id)).ToList();
+            var details = GetMembersDetails(missing);
+
+            result.AddRange(missing.Select(v => details.TryGetValue(v.Id, out var video)
+                ? MapToContentMetadata(video, publishedAt: null, isMembers: true)
+                : MapYtDlpToContentMetadata(v, isMembers: true)));
+
+            _logger.Info("{0} members-only video(s) listed for {1}", videos.Count, platformUrl);
         }
 
-        private static bool IsMembersOnlyAvailability(string availability) =>
-            string.Equals(availability, "subscriber_only", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(availability, "members_only", StringComparison.OrdinalIgnoreCase);
+        // The playlist has no dates, so ask the API for them if we can.
+        private Dictionary<string, YoutubeVideo> GetMembersDetails(List<YtDlpVideoInfo> videos)
+        {
+            if (!videos.Any() || string.IsNullOrWhiteSpace(Settings.ApiKey))
+            {
+                return new Dictionary<string, YoutubeVideo>();
+            }
 
-        // No-API-key fallback: full yt-dlp listing with members-only detection via availability field.
+            return _youTubeApiClient.GetVideoDetails(Settings.ApiKey, videos.Select(v => v.Id))
+                                    .ToDictionary(v => v.Id);
+        }
+
+        // No-API-key fallback: yt-dlp listing.
         // Used only when Settings.ApiKey is not configured.
         // Rich metadata (liveStreamingDetails, precise timestamps) is unavailable without an API key.
         private IEnumerable<ContentMetadataResult> GetNewContentHybrid(string platformUrl, string platformId, DateTime? since, bool checkMembership, DateTime? membersSince = null)
         {
             var dateAfter = since?.ToString("yyyyMMdd");
-            var cookiesFilePath = checkMembership ? Settings.CookiesFilePath : null;
+            var result = _ytDlpClient.GetChannelVideos(platformUrl, limit: null, dateAfter: dateAfter)
+                                     .Select(v => MapYtDlpToContentMetadata(v))
+                                     .ToList();
 
-            // Use full metadata (no --flat-playlist) when membership detection is needed so
-            // yt-dlp visits each video page and populates availability correctly. For public-only
-            // syncs, flat-playlist is faster and sufficient.
-            // membersSince scopes the full-metadata scan to recent content on incremental runs.
-            var membersDateAfter = membersSince.HasValue
-                ? membersSince.Value.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)
-                : dateAfter;
-            var allVideos = checkMembership && !string.IsNullOrWhiteSpace(cookiesFilePath)
-                ? _ytDlpClient.GetChannelVideosFull(platformUrl, limit: MembersScanLimit, dateAfter: membersDateAfter, cookiesFilePath: cookiesFilePath)
-                : _ytDlpClient.GetChannelVideos(platformUrl, limit: null, dateAfter: dateAfter, cookiesFilePath: cookiesFilePath);
-
-            if (!allVideos.Any())
+            if (checkMembership)
             {
-                _logger.Info("yt-dlp found no new content at {0}", platformUrl);
-                return Enumerable.Empty<ContentMetadataResult>();
+                AddMembersContent(platformId, platformUrl, result, membersSince);
             }
 
-            var membersOnlyCount = 0;
-            var result = allVideos.Select(v =>
-            {
-                var isMembers = checkMembership && IsMembersOnlyAvailability(v.Availability);
-                if (isMembers)
-                {
-                    membersOnlyCount++;
-                }
-
-                return MapYtDlpToContentMetadata(v, isMembers: isMembers);
-            }).ToList();
-
-            _logger.Info("yt-dlp found {0} item(s) ({1} members-only) for {2}", allVideos.Count, membersOnlyCount, platformUrl);
+            _logger.Info("yt-dlp found {0} item(s) ({1} members-only) for {2}", result.Count, result.Count(r => r.IsMembers), platformUrl);
 
             return result;
         }

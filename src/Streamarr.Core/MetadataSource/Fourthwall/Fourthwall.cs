@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text.RegularExpressions;
 using FluentValidation.Results;
 using NLog;
@@ -15,31 +16,41 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 {
     public class Fourthwall : MetadataSourceBase<FourthwallSettings>
     {
-        // Matches the href on each video card in the listing page
-        private static readonly Regex VideoEmbedHrefRegex = new Regex(
-            @"href=""/supporters/video_embeds/(\d+)""",
+        // How far back to look for posts on every sync. Goes well beyond the last sync, so posts missed
+        // while the login had expired are picked up afterwards.
+        private const int LookbackDays = 90;
+
+        // Matches the href on each video card in the listing page. Without access to a video the card
+        // links to the checkout page for its post instead.
+        private static readonly Regex VideoHrefRegex = new Regex(
+            @"href=""/supporters/(?:(?<locked>payments/checkout/posts)|video_embeds|videos|posts)/(?<id>\d+)(?:[/?][^""]*)?""",
+            RegexOptions.Compiled);
+
+        // Empty for visitors who are not logged in.
+        private static readonly Regex SupporterIdRegex = new Regex(
+            @"<meta name=""fw-supporter-id"" content=""([^""]*)""",
             RegexOptions.Compiled);
 
         private static readonly Regex VideoTitleRegex = new Regex(
-            @"<div class=""video__title"">\s*(.*?)\s*</div>",
+            @"<div class=""video__title""[^>]*>\s*(.*?)\s*</div>",
             RegexOptions.Compiled | RegexOptions.Singleline);
 
         private static readonly Regex VideoInfoRegex = new Regex(
-            @"<div class=""video__info"">\s*(.*?)\s*</div>",
+            @"<div class=""video__info""[^>]*>\s*(.*?)\s*</div>",
             RegexOptions.Compiled | RegexOptions.Singleline);
 
         private static readonly Regex VideoImageRegex = new Regex(
             @"<img class=""video__image""[^>]+src=""([^""]+)""",
             RegexOptions.Compiled);
 
-        // Matches all common YouTube URL formats embedded in post body anchor tags
+        // Matches all common YouTube URL formats in links and embedded players
         private static readonly Regex YouTubeIdRegex = new Regex(
-            @"href=""https?://(?:www\.)?(?:youtube\.com/(?:watch\?v=|live/)|youtu\.be/)([\w\-]{11})[^""]*""",
+            @"(?:youtube(?:-nocookie)?\.com/(?:watch\?v=|live/|embed/)|youtu\.be/)([\w\-]{11})(?![\w\-])",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // Matches the absolute date on the individual post page (both video and post layouts)
         private static readonly Regex AbsoluteDateRegex = new Regex(
-            @"<div class=""(?:video-page__meta|post__meta post__meta--static)"">\s*([A-Za-z]+ \d{1,2}, \d{4})\s*</div>",
+            @"<div class=""(?:video-page__meta|post__meta post__meta--static)""[^>]*>\s*([A-Za-z]+ \d{1,2}, \d{4})\s*</div>",
             RegexOptions.Compiled);
 
         private static readonly Regex OgImageRegex = new Regex(
@@ -195,13 +206,30 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
             _logger.Debug("Listing page HTML (first 2000 chars): {0}",
                 listingHtml.Length > 2000 ? listingHtml.Substring(0, 2000) : listingHtml);
 
+            // Fail rather than report "nothing new": the sync would be recorded as successful.
+            var supporterId = SupporterIdRegex.Match(listingHtml);
+            if (supporterId.Success && string.IsNullOrWhiteSpace(supporterId.Groups[1].Value))
+            {
+                throw new InvalidOperationException(
+                    $"Not logged in to {baseUrl}. The Fourthwall cookies have expired or are missing; upload a new cookies file.");
+            }
+
             var cards = ParseVideoCards(listingHtml);
             _logger.Info("Found {0} video card(s) on listing page", cards.Count);
 
+            if (cards.Count == 0)
+            {
+                _logger.Warn("No videos recognised on {0}; the page layout may have changed", listingUrl);
+            }
+
+            var locked = cards.Count(c => c.Locked);
+            if (locked > 0)
+            {
+                _logger.Warn("{0} of {1} Fourthwall video(s) are not included in the current membership", locked, cards.Count);
+            }
+
             // On first sync (since=null) fetch all post pages.
-            // On subsequent syncs, posts older than since-2days are skipped.
-            // The 2-day buffer accounts for imprecision in relative date strings.
-            var cutoff = since?.AddDays(-2);
+            var cutoff = since?.AddDays(-LookbackDays);
 
             var results = new List<ContentMetadataResult>();
 
@@ -220,6 +248,11 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                     break;
                 }
 
+                if (card.Locked)
+                {
+                    continue;
+                }
+
                 try
                 {
                     var postUrl = $"{baseUrl}/supporters/posts/{card.PostId}";
@@ -228,7 +261,7 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                     var youtubeId = ExtractYouTubeId(postHtml);
                     if (string.IsNullOrWhiteSpace(youtubeId))
                     {
-                        _logger.Debug("No YouTube URL found in post {0} — skipping", card.PostId);
+                        _logger.Warn("No YouTube URL found in Fourthwall post {0} ('{1}') — skipping", card.PostId, card.Title);
                         continue;
                     }
 
@@ -291,9 +324,11 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
             public string Title { get; }
             public string ThumbnailUrl { get; }
             public string RelativeDate { get; }
+            public bool Locked { get; }
 
-            public VideoCard(string postId, string title, string thumbnailUrl, string relativeDate)
+            public VideoCard(string postId, string title, string thumbnailUrl, string relativeDate, bool locked)
             {
+                Locked = locked;
                 PostId = postId;
                 Title = title;
                 ThumbnailUrl = thumbnailUrl;
@@ -315,18 +350,18 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
             {
                 var seg = segments[i];
 
-                var hrefMatch = VideoEmbedHrefRegex.Match(seg);
+                var hrefMatch = VideoHrefRegex.Match(seg);
                 if (!hrefMatch.Success)
                 {
                     continue;
                 }
 
-                var postId = hrefMatch.Groups[1].Value;
-                var title = VideoTitleRegex.Match(seg).Groups[1].Value.Trim();
+                var postId = hrefMatch.Groups["id"].Value;
+                var title = WebUtility.HtmlDecode(VideoTitleRegex.Match(seg).Groups[1].Value.Trim());
                 var relativeDate = VideoInfoRegex.Match(seg).Groups[1].Value.Trim();
-                var thumbnailUrl = VideoImageRegex.Match(seg).Groups[1].Value;
+                var thumbnailUrl = WebUtility.HtmlDecode(VideoImageRegex.Match(seg).Groups[1].Value);
 
-                cards.Add(new VideoCard(postId, title, thumbnailUrl, relativeDate));
+                cards.Add(new VideoCard(postId, title, thumbnailUrl, relativeDate, hrefMatch.Groups["locked"].Success));
             }
 
             return cards;

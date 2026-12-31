@@ -9,5 +9,6 @@ namespace Streamarr.Core.Notifications
         public string ChannelName { get; set; }
         public ContentType ContentType { get; set; }
         public long FileSize { get; set; }
+        public string FolderPath { get; set; }
     }
 }

@@ -15,13 +15,30 @@ import { inputTypes } from 'Helpers/Props';
 import NotificationResource from 'typings/Notification';
 import Field from 'typings/Field';
 import { InputChanged } from 'typings/inputs';
-import fetchJson from 'Utilities/Fetch/fetchJson';
+import fetchJson, { ApiError } from 'Utilities/Fetch/fetchJson';
 import getQueryPath from 'Utilities/Fetch/getQueryPath';
 import {
   useSaveNotification,
   useUpdateNotification,
   useTestNotification,
 } from './useConnectSettings';
+
+// Failed validation comes back as a list of problems, anything else as a single message.
+function getErrorMessage(error: ApiError, fallback: string) {
+  const body = error.statusBody as unknown;
+
+  if (Array.isArray(body)) {
+    return body
+      .map((failure: { errorMessage?: string }) => failure.errorMessage)
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  return (
+    (body as { message?: string } | undefined)?.message ??
+    (error.statusText || fallback)
+  );
+}
 
 const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -41,7 +58,10 @@ function EditNotificationModal({
   const isPlexServer = initialNotification.implementation === 'PlexServer';
 
   const [notification, setNotification] =
-    useState<NotificationResource>(initialNotification);
+    useState<NotificationResource>(
+      // A connection that reacts to nothing is of no use.
+      isNew ? { ...initialNotification, onDownload: true } : initialNotification
+    );
   const [testResult, setTestResult] = useState<'success' | 'failure' | null>(
     null
   );
@@ -106,20 +126,25 @@ function EditNotificationModal({
       },
       onError: (err) => {
         setTestResult('failure');
-        setTestMessage(
-          (err.statusBody as { message?: string })?.message ??
-            err.statusText ??
-            'Connection test failed'
-        );
+        setTestMessage(getErrorMessage(err, 'Connection test failed'));
       },
     });
   }, [test, notification]);
 
   const handleSave = useCallback(() => {
+    const options = {
+      onError: (err: ApiError) => {
+        setTestResult('failure');
+        setTestMessage(getErrorMessage(err, 'Saving failed'));
+      },
+    };
+
+    setTestResult(null);
+
     if (isNew) {
-      save(notification);
+      save(notification, options);
     } else {
-      update(notification);
+      update(notification, options);
     }
   }, [isNew, save, update, notification]);
 
@@ -229,7 +254,11 @@ function EditNotificationModal({
               <FormInputGroup
                 type={inputTypes.CHECK}
                 name="onDownload"
-                helpText="Send a notification when a video is downloaded"
+                helpText={
+                  isPlexServer
+                    ? 'Scan the creator\'s folder when a video is downloaded or recovered'
+                    : 'Send a notification when a video is downloaded'
+                }
                 value={notification.onDownload}
                 onChange={handleOnDownloadChange}
               />

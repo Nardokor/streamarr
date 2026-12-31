@@ -20,7 +20,11 @@ namespace Streamarr.Core.Notifications
         public override void SetProviderCharacteristics(INotification provider, NotificationDefinition definition)
         {
             base.SetProviderCharacteristics(provider, definition);
+            definition.SupportsOnGrab = provider.SupportsOnGrab;
             definition.SupportsOnDownload = provider.SupportsOnDownload;
+            definition.SupportsOnLiveStreamStart = provider.SupportsOnLiveStreamStart;
+            definition.SupportsOnLiveStreamEnd = provider.SupportsOnLiveStreamEnd;
+            definition.SupportsOnChannelAdded = provider.SupportsOnChannelAdded;
         }
     }
 }

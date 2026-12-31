@@ -10,6 +10,9 @@ namespace Streamarr.Core.Notifications
         void OnDownload(ContentDownloadedMessage message);
         bool SupportsOnDownload { get; }
 
+        // Follows the OnDownload setting. For connections that mirror the library, not for messages.
+        void OnFilesChanged(string folderPath);
+
         void OnLiveStreamStart(LiveStreamStartedMessage message);
         bool SupportsOnLiveStreamStart { get; }
 

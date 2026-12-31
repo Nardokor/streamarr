@@ -10,6 +10,8 @@ using Streamarr.Core.ContentFiles;
 using Streamarr.Core.Download.YtDlp;
 using Streamarr.Core.Import;
 using Streamarr.Core.Messaging.Commands;
+using Streamarr.Core.Messaging.Events;
+using Streamarr.Core.Notifications;
 
 namespace Streamarr.Core.Creators.Commands
 {
@@ -29,6 +31,7 @@ namespace Streamarr.Core.Creators.Commands
         private readonly IContentService _contentService;
         private readonly IContentFileService _contentFileService;
         private readonly IUnmatchedFileService _unmatchedFileService;
+        private readonly IEventAggregator _eventAggregator;
         private readonly Logger _logger;
 
         public RescanCreatorCommandExecutor(
@@ -37,6 +40,7 @@ namespace Streamarr.Core.Creators.Commands
             IContentService contentService,
             IContentFileService contentFileService,
             IUnmatchedFileService unmatchedFileService,
+            IEventAggregator eventAggregator,
             Logger logger)
         {
             _creatorService = creatorService;
@@ -44,6 +48,7 @@ namespace Streamarr.Core.Creators.Commands
             _contentService = contentService;
             _contentFileService = contentFileService;
             _unmatchedFileService = unmatchedFileService;
+            _eventAggregator = eventAggregator;
             _logger = logger;
         }
 
@@ -179,6 +184,11 @@ namespace Streamarr.Core.Creators.Commands
                     linked++;
                     _logger.Debug("Linked '{0}' to content '{1}'", filePath, content.Title);
                 }
+            }
+
+            if (linked > 0)
+            {
+                _eventAggregator.PublishEvent(new CreatorFilesChangedEvent { FolderPath = creator.Path });
             }
 
             // Files whose ID didn't match any known content record go to unmatched

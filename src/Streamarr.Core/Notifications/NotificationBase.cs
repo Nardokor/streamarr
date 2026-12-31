@@ -32,6 +32,10 @@ namespace Streamarr.Core.Notifications
 
         public virtual bool SupportsOnDownload => true;
 
+        public virtual void OnFilesChanged(string folderPath)
+        {
+        }
+
         public virtual void OnLiveStreamStart(LiveStreamStartedMessage message)
         {
         }

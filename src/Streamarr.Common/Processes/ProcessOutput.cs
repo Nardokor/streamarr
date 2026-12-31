@@ -6,6 +6,7 @@ namespace Streamarr.Common.Processes
     public class ProcessOutput
     {
         public int ExitCode { get; set; }
+        public bool TimedOut { get; set; }
         public List<ProcessOutputLine> Lines { get; set; }
 
         public ProcessOutput()

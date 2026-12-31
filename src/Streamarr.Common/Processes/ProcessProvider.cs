@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using NLog;
 using Streamarr.Common.EnvironmentInfo;
 using Streamarr.Common.Model;
@@ -29,6 +30,7 @@ namespace Streamarr.Common.Processes
         Process Start(string path, string args = null, StringDictionary environmentVariables = null, Action<string> onOutputDataReceived = null, Action<string> onErrorDataReceived = null);
         Process SpawnNewProcess(string path, string args = null, StringDictionary environmentVariables = null, bool noWindow = false);
         ProcessOutput StartAndCapture(string path, string args = null, StringDictionary environmentVariables = null);
+        ProcessOutput StartAndCapture(string path, string args, StringDictionary environmentVariables, TimeSpan timeout);
     }
 
     public class ProcessProvider : IProcessProvider
@@ -219,17 +221,68 @@ namespace Streamarr.Common.Processes
 
         public ProcessOutput StartAndCapture(string path, string args = null, StringDictionary environmentVariables = null)
         {
-            var output = new ProcessOutput();
-            var process = Start(path,
-                                args,
-                                environmentVariables,
-                                s => output.Lines.Add(new ProcessOutputLine(ProcessOutputLevel.Standard, s)),
-                                error => output.Lines.Add(new ProcessOutputLine(ProcessOutputLevel.Error, error)));
+            return StartAndCapture(path, args, environmentVariables, Timeout.InfiniteTimeSpan);
+        }
 
-            process.WaitForExit();
-            output.ExitCode = process.ExitCode;
+        // Kills the process and everything it started when the timeout passes. The output so far is
+        // returned with TimedOut set, a non-zero exit code and an explanation as the last error line.
+        public ProcessOutput StartAndCapture(string path, string args, StringDictionary environmentVariables, TimeSpan timeout)
+        {
+            // stdout and stderr are reported on different threads.
+            var lines = new List<ProcessOutputLine>();
+            void AddLine(ProcessOutputLevel level, string content)
+            {
+                lock (lines)
+                {
+                    lines.Add(new ProcessOutputLine(level, content));
+                }
+            }
+
+            using var process = Start(path,
+                                      args,
+                                      environmentVariables,
+                                      s => AddLine(ProcessOutputLevel.Standard, s),
+                                      error => AddLine(ProcessOutputLevel.Error, error));
+
+            var output = new ProcessOutput();
+
+            using (var cts = new CancellationTokenSource(timeout))
+            {
+                try
+                {
+                    // Also waits for the output streams to close, which a child process can hold open.
+                    process.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
+                    output.ExitCode = process.ExitCode;
+                }
+                catch (OperationCanceledException)
+                {
+                    _logger.Warn("{0} did not finish within {1}; stopping it", Path.GetFileName(path), timeout);
+                    KillTree(process);
+
+                    output.TimedOut = true;
+                    output.ExitCode = -1;
+                    AddLine(ProcessOutputLevel.Error, $"Timed out after {timeout}");
+                }
+            }
+
+            lock (lines)
+            {
+                output.Lines = lines.ToList();
+            }
 
             return output;
+        }
+
+        private void KillTree(Process process)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, "Failed to stop process after timeout");
+            }
         }
 
         public void WaitForExit(Process process)

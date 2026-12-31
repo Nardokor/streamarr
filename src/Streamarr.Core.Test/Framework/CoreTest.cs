@@ -1,7 +1,6 @@
 using System;
 using NUnit.Framework;
 using Streamarr.Common.Cache;
-using Streamarr.Common.Cloud;
 using Streamarr.Common.EnvironmentInfo;
 using Streamarr.Common.Http;
 using Streamarr.Common.Http.Dispatchers;
@@ -27,7 +26,6 @@ namespace Streamarr.Core.Test.Framework
             Mocker.SetConstant<ICertificateValidationService>(new X509CertificateValidationService(Mocker.Resolve<ConfigService>(), TestLogger));
             Mocker.SetConstant<IHttpDispatcher>(new ManagedHttpDispatcher(Mocker.Resolve<IHttpProxySettingsProvider>(), Mocker.Resolve<ICreateManagedWebProxy>(), Mocker.Resolve<ICertificateValidationService>(), Mocker.Resolve<UserAgentBuilder>(), Mocker.Resolve<CacheManager>(), TestLogger));
             Mocker.SetConstant<IHttpClient>(new HttpClient(Array.Empty<IHttpRequestInterceptor>(), Mocker.Resolve<CacheManager>(), Mocker.Resolve<RateLimitService>(), Mocker.Resolve<IHttpDispatcher>(), TestLogger));
-            Mocker.SetConstant<IStreamarrCloudRequestBuilder>(new StreamarrCloudRequestBuilder());
         }
     }
 

@@ -17,7 +17,6 @@ using Streamarr.Core.Messaging.Events;
 using Streamarr.Core.MetadataSource;
 using Streamarr.Core.MetadataSource.YouTube;
 using Streamarr.Core.ThingiProvider.Events;
-using Streamarr.Core.Update.Commands;
 
 namespace Streamarr.Core.Jobs
 {
@@ -94,12 +93,6 @@ namespace Streamarr.Core.Jobs
                     {
                         Interval = 5,
                         TypeName = typeof(MessagingCleanupCommand).FullName
-                    },
-
-                    new ScheduledTask
-                    {
-                        Interval = 6 * 60,
-                        TypeName = typeof(ApplicationUpdateCheckCommand).FullName
                     },
 
                     new ScheduledTask

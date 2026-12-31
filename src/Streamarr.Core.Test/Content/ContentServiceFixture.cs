@@ -15,7 +15,7 @@ namespace Streamarr.Core.Test.Content
         [Test]
         public void should_publish_one_event_when_adding_many()
         {
-            Subject.AddContents(new List<ContentEntity> { new ContentEntity { Title = "A" }, new ContentEntity { Title = "B" } });
+            Subject.AddContents(new List<ContentEntity> { new ContentEntity { PlatformContentId = "a" }, new ContentEntity { PlatformContentId = "b" } });
 
             Mocker.GetMock<IEventAggregator>()
                   .Verify(s => s.PublishEvent(It.Is<ModelEvent<ContentEntity>>(e => e.Action == ModelAction.Created)), Times.Once);

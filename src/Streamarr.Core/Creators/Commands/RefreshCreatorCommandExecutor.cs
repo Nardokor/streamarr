@@ -247,7 +247,10 @@ namespace Streamarr.Core.Creators.Commands
                     }
                 }
 
-                var newItems = source.GetNewContent(channel.PlatformUrl, channel.PlatformId, sinceCutoff, listMembersContent, membersSince).ToList();
+                var newItems = source.GetNewContent(channel.PlatformUrl, channel.PlatformId, sinceCutoff, listMembersContent, membersSince)
+                    .GroupBy(i => i.PlatformContentId)
+                    .Select(g => g.FirstOrDefault(i => i.IsMembers) ?? g.First()) // A listing can repeat a video
+                    .ToList();
 
                 _logger.Info(
                     "GetNewContent returned {0} item(s) for '{1}' ({2} members item(s))",
@@ -500,8 +503,7 @@ namespace Streamarr.Core.Creators.Commands
                 if (added.Any())
                 {
                     _logger.Info("Found {0} new item(s) for channel '{1}'", added.Count, channel.Title);
-                    _contentService.AddContents(added);
-                    ResolveUnmatchedFiles(channel, added);
+                    ResolveUnmatchedFiles(channel, _contentService.AddContents(added));
                 }
 
                 // Re-evaluate filter for existing Missing/Unwanted items in case channel settings changed

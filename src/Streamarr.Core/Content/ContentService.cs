@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NLog;
 using Streamarr.Core.Datastore.Events;
 using Streamarr.Core.Messaging.Events;
@@ -21,8 +22,13 @@ namespace Streamarr.Core.Content
         List<Content> GetUpcomingBetween(DateTime startUtc, DateTime endUtc);
         List<Content> GetAllRecording();
         List<Content> GetAllWanted();
+
+        // Returns the existing item if the channel already has this video.
         Content AddContent(Content content);
-        void AddContents(List<Content> contents);
+
+        // Skips videos the channel already has and returns the ones that were added.
+        List<Content> AddContents(List<Content> contents);
+
         Content UpdateContent(Content content);
         void DeleteContent(int contentId);
         void DeleteByChannelId(int channelId);
@@ -33,6 +39,10 @@ namespace Streamarr.Core.Content
         private readonly IContentRepository _repo;
         private readonly IEventAggregator _eventAggregator;
         private readonly Logger _logger;
+
+        // Syncs and imports look a video up long before they add it, and can overlap. Checking again
+        // and adding under one lock keeps them from adding the same video twice.
+        private readonly object _addLock = new object();
 
         public ContentService(IContentRepository repo,
                               IEventAggregator eventAggregator,
@@ -110,21 +120,43 @@ namespace Streamarr.Core.Content
 
         public Content AddContent(Content content)
         {
-            _logger.Debug("Adding content '{0}' for channel {1}", content.Title, content.ChannelId);
-            return _repo.Insert(content);
+            lock (_addLock)
+            {
+                var existing = _repo.FindByPlatformContentId(content.ChannelId, content.PlatformContentId);
+                if (existing != null)
+                {
+                    _logger.Debug("'{0}' was already added to channel {1}", content.Title, content.ChannelId);
+                    return existing;
+                }
+
+                _logger.Debug("Adding content '{0}' for channel {1}", content.Title, content.ChannelId);
+                return _repo.Insert(content);
+            }
         }
 
-        public void AddContents(List<Content> contents)
+        public List<Content> AddContents(List<Content> contents)
         {
-            _repo.InsertMany(contents);
+            List<Content> added;
+
+            lock (_addLock)
+            {
+                added = contents
+                    .DistinctBy(c => (c.ChannelId, c.PlatformContentId))
+                    .Where(c => _repo.FindByPlatformContentId(c.ChannelId, c.PlatformContentId) == null)
+                    .ToList();
+
+                _repo.InsertMany(added);
+            }
 
             // InsertMany doesn't publish model events, so the UI never hears about
             // content added during a sync. One event is enough: clients respond by
             // re-fetching the creator's content list.
-            if (contents.Count > 0)
+            if (added.Count > 0)
             {
-                _eventAggregator.PublishEvent(new ModelEvent<Content>(contents[0], ModelAction.Created));
+                _eventAggregator.PublishEvent(new ModelEvent<Content>(added[0], ModelAction.Created));
             }
+
+            return added;
         }
 
         public Content UpdateContent(Content content)

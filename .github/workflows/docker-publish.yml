@@ -8,6 +8,12 @@ on:
       - 'v*'
   pull_request:
 
+# Merges shortly after each other are built at the same time, and the last one to finish becomes
+# `latest`, even if it is older. A newer push to the same branch cancels the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}

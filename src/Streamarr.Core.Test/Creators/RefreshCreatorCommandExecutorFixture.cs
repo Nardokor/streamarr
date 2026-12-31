@@ -201,6 +201,21 @@ namespace Streamarr.Core.Test.Creators
         }
 
         [Test]
+        public void should_add_a_video_once_when_the_listing_repeats_it()
+        {
+            _sourceStub.Setup(s => s.GetNewContent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()))
+                       .Returns(new List<ContentMetadataResult>
+                       {
+                           new ContentMetadataResult { PlatformContentId = "clip", Title = "Clip" },
+                           new ContentMetadataResult { PlatformContentId = "clip", Title = "Clip" }
+                       });
+
+            Execute();
+
+            Mocker.GetMock<IContentService>().Verify(s => s.AddContents(It.Is<List<ContentEntity>>(l => l.Count == 1)), Times.Once);
+        }
+
+        [Test]
         public void should_skip_duplicate_content()
         {
             var item = new ContentMetadataResult { PlatformContentId = "dupe1", Title = "Duplicate" };

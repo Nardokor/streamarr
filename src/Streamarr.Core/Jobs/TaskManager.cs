@@ -17,7 +17,6 @@ using Streamarr.Core.Messaging.Events;
 using Streamarr.Core.MetadataSource;
 using Streamarr.Core.MetadataSource.YouTube;
 using Streamarr.Core.ThingiProvider.Events;
-using Streamarr.Core.Update.Commands;
 
 namespace Streamarr.Core.Jobs
 {
@@ -82,16 +81,18 @@ namespace Streamarr.Core.Jobs
                         TypeName = typeof(RefreshCreatorCommand).FullName
                     },
 
+                    // WebSub does not notify when a stream ends, so tracked live and upcoming
+                    // items need their own check. Costs one API call per channel that has any.
                     new ScheduledTask
                     {
-                        Interval = 5,
-                        TypeName = typeof(MessagingCleanupCommand).FullName
+                        Interval = 60,
+                        TypeName = typeof(CheckLiveStreamsCommand).FullName
                     },
 
                     new ScheduledTask
                     {
-                        Interval = 6 * 60,
-                        TypeName = typeof(ApplicationUpdateCheckCommand).FullName
+                        Interval = 5,
+                        TypeName = typeof(MessagingCleanupCommand).FullName
                     },
 
                     new ScheduledTask

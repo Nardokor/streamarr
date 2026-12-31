@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using FluentAssertions;
 using Moq;
@@ -38,6 +39,31 @@ namespace Streamarr.Core.Test.Download
             var output = new ProcessOutput { ExitCode = exitCode };
             output.Lines.Add(new ProcessOutputLine(ProcessOutputLevel.Error, error));
             return output;
+        }
+
+        // ── Argument quoting ──────────────────────────────────────────────────
+
+        private string GetDownloadArgs(string metadataTitle)
+        {
+            string args = null;
+
+            Mocker.GetMock<IProcessProvider>()
+                  .Setup(p => p.Start(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<StringDictionary>(), It.IsAny<Action<string>>(), It.IsAny<Action<string>>()))
+                  .Callback<string, string, StringDictionary, Action<string>, Action<string>>((_, a, _, _, _) => args = a)
+                  .Throws(new OperationCanceledException());
+
+            Assert.Throws<OperationCanceledException>(() => Subject.Download(1, "https://stream.mux.com/x", "/tmp", metadataTitle: metadataTitle));
+
+            return args;
+        }
+
+        [TestCase("Part 2: 100%", @"""Part 2: 100%""")]
+        [TestCase(@"say ""hi""", @"""say \""hi\""""")]
+        [TestCase(@"evil \"" --exec ""echo", @"""evil \\\\\"" --exec \""echo""")]
+        [TestCase(@"ends with \", @"""ends with \\\\""")]
+        public void title_should_stay_a_single_argument(string title, string expected)
+        {
+            GetDownloadArgs(title).Should().Contain($@"--replace-in-metadata title ""(?s)^.*$"" {expected} --");
         }
 
         // ── IsAvailable ───────────────────────────────────────────────────────

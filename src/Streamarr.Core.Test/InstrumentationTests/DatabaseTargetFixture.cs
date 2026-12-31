@@ -99,7 +99,7 @@ namespace Streamarr.Core.Test.InstrumentationTests
         [Test]
         public void null_string_as_arg_should_not_fail()
         {
-            var contentFile = new ContentFile();
+            var contentFile = new ContentFile { RelativePath = null };
             _logger.Debug("File {0} no longer exists on disk. removing from database.", contentFile.RelativePath);
 
             Thread.Sleep(1000);

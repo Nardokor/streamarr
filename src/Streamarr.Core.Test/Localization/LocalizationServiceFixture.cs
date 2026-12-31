@@ -31,15 +31,13 @@ namespace Streamarr.Core.Test.Localization
         }
 
         [Test]
-        public void should_get_string_in_french()
+        public void should_fall_back_to_english_when_language_has_no_translations()
         {
             Mocker.GetMock<IConfigService>().Setup(m => m.UILanguage).Returns((int)Language.French);
 
             var localizedString = Subject.GetLocalizedString("UiLanguage");
 
-            localizedString.Should().Be("Langue de l'interface utilisateur");
-
-            ExceptionVerification.ExpectedErrors(1);
+            localizedString.Should().Be("UI Language");
         }
 
         [Test]

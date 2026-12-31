@@ -28,7 +28,9 @@ namespace Streamarr.Core.MetadataSource
         ContentMetadataResult? GetContentMetadata(string platformContentId);
         IEnumerable<ContentMetadataResult> GetContentMetadataBatch(IEnumerable<string> platformContentIds);
 
-        // Livestream tracking — returns empty enumerable on platforms without live support
+        // Livestream tracking — returns empty enumerable on platforms without live support.
+        // Removed items are reported with ExistsOnPlatform=false; an omitted item means "unknown".
+        // Throws when the platform can't be reached, so a failure is never mistaken for a removal.
         IEnumerable<ContentStatusUpdate> GetLivestreamStatusUpdates(IEnumerable<string> platformContentIds);
 
         // Probe whether authenticated user can access a given piece of content (e.g. members-only).

@@ -17,7 +17,7 @@ namespace Streamarr.Core.Creators
     {
         private readonly IContentService _contentService;
         private readonly IContentFilterService _contentFilterService;
-        private readonly MetadataSourceFactory _metadataSourceFactory;
+        private readonly IMetadataSourceFactory _metadataSourceFactory;
         private readonly IManageCommandQueue _commandQueueManager;
         private readonly ILiveRecordingSupervisor _supervisor;
         private readonly Logger _logger;
@@ -25,7 +25,7 @@ namespace Streamarr.Core.Creators
         public LivestreamStatusService(
             IContentService contentService,
             IContentFilterService contentFilterService,
-            MetadataSourceFactory metadataSourceFactory,
+            IMetadataSourceFactory metadataSourceFactory,
             IManageCommandQueue commandQueueManager,
             ILiveRecordingSupervisor supervisor,
             Logger logger)
@@ -94,7 +94,15 @@ namespace Streamarr.Core.Creators
             {
                 if (!updates.TryGetValue(content.PlatformContentId, out var update))
                 {
-                    // Video is absent from the API response — it was deleted or removed while live.
+                    // No answer is not proof of removal: the check may have been skipped or the
+                    // state may be undetermined. Leave it for the next check.
+                    _logger.Debug("No live status reported for '{0}' ({1})", content.Title, content.PlatformContentId);
+                    continue;
+                }
+
+                // "live:" sentinels stop existing whenever a stream ends; they are handled below.
+                if (!update.ExistsOnPlatform && !content.PlatformContentId.StartsWith("live:"))
+                {
                     // Transition it out of the live/upcoming state so it is no longer probed.
                     _logger.Info(
                         "Live content '{0}' ({1}) is no longer available on the platform; marking as Unwanted",

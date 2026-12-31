@@ -59,9 +59,18 @@ function CreatorDetail({ match }: Props) {
   const isRefreshingAny = useCommandExecuting(CommandNames.RefreshCreator, {
     creatorId,
   });
-  const isDownloading = useCommandExecuting(CommandNames.DownloadMissingContent);
-  const isRescanning = useCommandExecuting(CommandNames.RescanCreator);
-  const isCheckingLive = useCommandExecuting(CommandNames.CheckLiveStreams);
+  const isDownloading = useCommandExecuting(
+    CommandNames.DownloadMissingContent,
+    {
+      creatorId,
+    }
+  );
+  const isRescanning = useCommandExecuting(CommandNames.RescanCreator, {
+    creatorId,
+  });
+  const isCheckingLive = useCommandExecuting(CommandNames.CheckLiveStreams, {
+    creatorId,
+  });
 
   // When a refresh command finishes, re-fetch channel and content data so
   // server-side changes (e.g. membershipStatus, new content) are reflected

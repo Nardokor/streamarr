@@ -849,9 +849,11 @@ namespace Streamarr.Core.Download.YtDlp
             // actual content title so --embed-metadata uses the correct value.
             if (!string.IsNullOrWhiteSpace(metadataTitle))
             {
-                var escapedTitle = metadataTitle.Replace("\"", "\\\"");
-                args.Add("--parse-metadata");
-                args.Add(Quote($"{escapedTitle}:(?P<title>.+)"));
+                // --replace-in-metadata takes the title literally, apart from backslashes in the
+                // replacement. --parse-metadata would treat ':', '%' and single words as syntax.
+                args.Add("--replace-in-metadata title");
+                args.Add(Quote("(?s)^.*$"));
+                args.Add(Quote(metadataTitle.Replace("\\", "\\\\")));
             }
 
             if (isLive)
@@ -924,9 +926,15 @@ namespace Streamarr.Core.Download.YtDlp
             };
         }
 
+        // Quotes a value as exactly one argument. Backslashes are only special in front of a quote,
+        // where they must be doubled; otherwise a crafted title could end the argument early and
+        // add its own yt-dlp options (such as --exec).
         private static string Quote(string value)
         {
-            return $"\"{value}\"";
+            var escaped = Regex.Replace(value ?? string.Empty, @"(\\*)""", @"$1$1\""");
+            escaped = Regex.Replace(escaped, @"(\\+)\z", "$1$1");
+
+            return $"\"{escaped}\"";
         }
 
         // yt-dlp stderr markers that indicate the CONNECTION — not the stream — went away mid-download.

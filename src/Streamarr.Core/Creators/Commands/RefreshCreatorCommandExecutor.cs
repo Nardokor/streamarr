@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using NLog;
 using Streamarr.Core.Channels;
@@ -22,6 +23,8 @@ namespace Streamarr.Core.Creators.Commands
 
         // Videos to try with cookies before concluding there is no membership.
         private const int MembershipSampleSize = 5;
+
+        private static readonly Regex YouTubeIdRegex = new Regex(@"^[\w\-]{11}$", RegexOptions.Compiled);
 
         private readonly ICreatorService _creatorService;
         private readonly IChannelService _channelService;
@@ -259,41 +262,7 @@ namespace Streamarr.Core.Creators.Commands
                     channel.Title,
                     newItems.Count(i => i.IsMembers));
 
-                // If this source delegates livestream checks to another platform
-                // (e.g. Fourthwall content IDs are YouTube IDs), batch-check the
-                // delegate source now so items are stored with the correct ContentType
-                // (Upcoming/Live) rather than always Video.
-                var delegatePlatform = source.LivestreamDelegatePlatform;
-                if (delegatePlatform != source.Platform && newItems.Any())
-                {
-                    var delegateSource = _metadataSourceFactory.GetByPlatform(delegatePlatform);
-                    if (delegateSource != null)
-                    {
-                        try
-                        {
-                            var ids = newItems.Select(i => i.PlatformContentId).ToList();
-                            var delegateMeta = delegateSource.GetContentMetadataBatch(ids)
-                                .ToDictionary(m => m.PlatformContentId);
-
-                            foreach (var item in newItems)
-                            {
-                                if (delegateMeta.TryGetValue(item.PlatformContentId, out var meta) &&
-                                    (meta.ContentType == ContentType.Live || meta.ContentType == ContentType.Upcoming))
-                                {
-                                    item.ContentType = meta.ContentType;
-                                    if (meta.AirDateUtc.HasValue)
-                                    {
-                                        item.AirDateUtc = meta.AirDateUtc;
-                                    }
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.Warn(ex, "Failed to batch-check livestream types via {0} delegate for '{1}'", delegatePlatform, channel.Title);
-                        }
-                    }
-                }
+                var unconfirmedIds = ApplyDelegateDetails(channel, source, newItems);
 
                 var added = new List<Content.Content>();
                 var backfillItems = new List<Content.Content>();
@@ -309,6 +278,15 @@ namespace Streamarr.Core.Creators.Commands
                         {
                             existing.IsMembers = true;
                             backfillItems.Add(existing);
+                        }
+
+                        // The source calls every stream finished. Without word from the delegate, that must
+                        // not end one we know to be live or upcoming.
+                        if (unconfirmedIds.Contains(item.PlatformContentId) &&
+                            existing.ContentType is ContentType.Live or ContentType.Upcoming)
+                        {
+                            item.ContentType = existing.ContentType;
+                            item.AirDateUtc = existing.AirDateUtc;
                         }
 
                         if (UpdateKnownContent(existing, item))
@@ -572,6 +550,68 @@ namespace Streamarr.Core.Creators.Commands
             {
                 _logger.Warn(ex, "Failed to check livestream status for channel '{0}'", channel.Title);
             }
+        }
+
+        // Some sources post links to unlisted YouTube videos (e.g. Fourthwall, Patreon) and can't tell
+        // whether one is a stream that is live or still to come. Asks the platform that hosts them, so
+        // they are stored with the right type. Returns the streams it had no answer for.
+        private HashSet<string> ApplyDelegateDetails(Channel channel, IMetadataSource source, List<ContentMetadataResult> items)
+        {
+            var unconfirmedIds = new HashSet<string>();
+            var delegatePlatform = source.LivestreamDelegatePlatform;
+
+            if (delegatePlatform == source.Platform || !items.Any())
+            {
+                return unconfirmedIds;
+            }
+
+            var details = new Dictionary<string, ContentMetadataResult>();
+
+            try
+            {
+                // Items hosted by the source itself have IDs the other platform doesn't know.
+                var ids = items.Select(i => i.PlatformContentId)
+                    .Where(id => delegatePlatform != PlatformType.YouTube || YouTubeIdRegex.IsMatch(id))
+                    .ToList();
+
+                var delegateSource = _metadataSourceFactory.GetByPlatform(delegatePlatform);
+                if (delegateSource != null && ids.Any())
+                {
+                    details = delegateSource.GetContentMetadataBatch(ids).ToDictionary(m => m.PlatformContentId);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, "Failed to batch-check livestream types via {0} delegate for '{1}'", delegatePlatform, channel.Title);
+            }
+
+            foreach (var item in items)
+            {
+                if (!details.TryGetValue(item.PlatformContentId, out var detail))
+                {
+                    if (item.ContentType == ContentType.Vod)
+                    {
+                        unconfirmedIds.Add(item.PlatformContentId);
+                    }
+
+                    continue;
+                }
+
+                var isStream = detail.ContentType is ContentType.Live or ContentType.Upcoming;
+                if (isStream)
+                {
+                    item.ContentType = detail.ContentType;
+                }
+
+                // The post can be days older than the stream.
+                if ((isStream || (item.ContentType == ContentType.Vod && detail.ContentType == ContentType.Vod)) &&
+                    detail.AirDateUtc.HasValue)
+                {
+                    item.AirDateUtc = detail.AirDateUtc;
+                }
+            }
+
+            return unconfirmedIds;
         }
 
         // Brings a known item up to date with the platform. Titles change, and YouTube describes a

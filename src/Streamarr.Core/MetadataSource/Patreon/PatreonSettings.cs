@@ -15,17 +15,16 @@ namespace Streamarr.Core.MetadataSource.Patreon
 
         public PatreonSettings()
         {
-            // Patreon is a video-and-post platform; no live streams or shorts.
+            // Patreon has videos and live streams (unlisted YouTube). No shorts.
             DefaultDownloadShorts = false;
             DefaultDownloadVods = false;
-            DefaultDownloadLive = false;
+            DefaultDownloadLive = true;
         }
 
         // Override without [FieldDefinition] so SchemaBuilder excludes these from the fields array.
-        // Patreon has no shorts, VODs, or live streams.
+        // Patreon has no shorts, and creators usually post the recording of a stream as a video.
         public override bool DefaultDownloadShorts { get; set; }
         public override bool DefaultDownloadVods { get; set; }
-        public override bool DefaultDownloadLive { get; set; }
         public override bool DefaultKeepShorts { get; set; }
         public override bool DefaultKeepVods { get; set; }
         public override string DefaultRetentionKeepWords { get; set; } = string.Empty;

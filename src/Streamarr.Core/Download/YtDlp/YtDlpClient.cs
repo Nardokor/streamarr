@@ -43,12 +43,11 @@ namespace Streamarr.Core.Download.YtDlp
         List<YtDlpVideoInfo> GetChannelVideos(string channelUrl, int? limit = null, string dateAfter = null, string cookiesFilePath = null);
 
         /// <summary>
-        /// Fetches full video metadata (not flat) from a channel's videos tab.
-        /// Without --flat-playlist yt-dlp visits each video page individually, which populates
-        /// the availability field correctly — essential for detecting members-only videos.
-        /// Use only for membership detection; it is slower than flat-playlist.
+        /// Lists a channel's members-only videos, newest first, from the playlist YouTube keeps for
+        /// them. Needs no cookies or membership: whether they can be watched is a separate question.
+        /// Returns an empty list for channels without any.
         /// </summary>
-        List<YtDlpVideoInfo> GetChannelVideosFull(string channelUrl, int? limit = null, string dateAfter = null, string cookiesFilePath = null);
+        List<YtDlpVideoInfo> GetMembersOnlyVideos(string channelId, int? limit = null);
         YtDlpVideoInfo GetVideoInfo(string videoUrl);
 
         /// <summary>
@@ -113,9 +112,6 @@ namespace Streamarr.Core.Download.YtDlp
         private static readonly TimeSpan LookupTimeout = TimeSpan.FromMinutes(3);
         private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan ListingTimeout = TimeSpan.FromMinutes(15);
-
-        // Visits every video page individually.
-        private static readonly TimeSpan FullListingTimeout = TimeSpan.FromMinutes(45);
 
         // How long a download may print nothing. Merging a long recording is silent, so this has to
         // cover rewriting tens of gigabytes on a slow disk.
@@ -387,104 +383,27 @@ namespace Streamarr.Core.Download.YtDlp
             return allVideos;
         }
 
-        public List<YtDlpVideoInfo> GetChannelVideosFull(string channelUrl, int? limit = null, string dateAfter = null, string cookiesFilePath = null)
+        public List<YtDlpVideoInfo> GetMembersOnlyVideos(string channelId, int? limit = null)
         {
-            _logger.Debug("Getting channel content (full metadata): {0} (limit={1}, dateAfter={2})", channelUrl, limit, dateAfter);
-
-            var baseUrl = channelUrl.TrimEnd('/');
-            foreach (var knownTab in new[] { "/videos", "/shorts", "/streams", "/live" })
-            {
-                if (baseUrl.EndsWith(knownTab, StringComparison.OrdinalIgnoreCase))
-                {
-                    baseUrl = baseUrl[..^knownTab.Length];
-                    break;
-                }
-            }
-
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var allVideos = new List<YtDlpVideoInfo>();
-
-            foreach (var tab in new[] { "videos", "shorts", "streams" })
-            {
-                var tabUrl = $"{baseUrl}/{tab}";
-                var items = FetchFromTabFull(tabUrl, limit, dateAfter, cookiesFilePath);
-                foreach (var item in items)
-                {
-                    if (!string.IsNullOrWhiteSpace(item.Id) && seen.Add(item.Id))
-                    {
-                        allVideos.Add(item);
-                    }
-                }
-            }
-
-            _logger.Debug("Found {0} total item(s) from full-metadata fetch of {1}", allVideos.Count, channelUrl);
-            return allVideos;
-        }
-
-        private List<YtDlpVideoInfo> FetchFromTabFull(string url, int? limit, string dateAfter, string cookiesFilePath)
-        {
-            var argParts = new List<string>
-            {
-                "--dump-json",
-                "--skip-download",
-                "--ignore-errors",
-                "--socket-timeout 30"
-            };
-
-            if (limit.HasValue)
-            {
-                argParts.Add($"--playlist-end {limit.Value}");
-            }
-
-            if (!string.IsNullOrWhiteSpace(dateAfter))
-            {
-                argParts.Add($"--dateafter {dateAfter}");
-            }
-
-            if (!string.IsNullOrWhiteSpace(cookiesFilePath))
-            {
-                argParts.Add($"--cookies {Quote(cookiesFilePath)}");
-            }
-
-            argParts.Add(Quote(url));
-
-            var args = string.Join(" ", argParts);
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), FullListingTimeout);
-
-            // Parse stdout first regardless of exit code — yt-dlp outputs JSON for each video
-            // as it processes them; a non-zero exit means one or more videos errored, but the
-            // videos output before the error are still valid and must not be discarded.
-            var videos = new List<YtDlpVideoInfo>();
-            foreach (var line in output.Standard)
-            {
-                var trimmed = line.Content?.Trim();
-                if (string.IsNullOrWhiteSpace(trimmed))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    var video = JsonSerializer.Deserialize<YtDlpVideoInfo>(trimmed, JsonOptions);
-                    if (video != null)
-                    {
-                        videos.Add(video);
-                    }
-                }
-                catch (JsonException ex)
-                {
-                    _logger.Warn(ex, "Failed to parse video JSON from full-metadata fetch of {0}", url);
-                }
-            }
+            // Same scheme as the uploads playlist (UC... -> UU...).
+            var url = $"https://www.youtube.com/playlist?list=UUMO{channelId.Substring(2)}";
+            var limitArg = limit.HasValue ? $" --playlist-end {limit.Value}" : string.Empty;
+            var args = $"--flat-playlist --dump-json --socket-timeout 30{limitArg} {Quote(url)}";
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), LookupTimeout);
 
             if (output.ExitCode != 0)
             {
-                var error = string.Join(" | ", output.Error.Select(l => l.Content).Where(l => !string.IsNullOrWhiteSpace(l)).Take(3));
-                _logger.Warn("yt-dlp exited {0} for full-metadata fetch of {1} ({2} video(s) collected before error): {3}", output.ExitCode, url, videos.Count, error);
+                var error = string.Join(" | ", output.Error.Select(l => l.Content));
+
+                if (error.Contains("playlist does not exist", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new List<YtDlpVideoInfo>();
+                }
+
+                throw new InvalidOperationException($"yt-dlp failed to list members-only videos: {error}");
             }
 
-            _logger.Debug("Found {0} item(s) from full-metadata fetch of {1}", videos.Count, url);
-            return videos;
+            return ParseVideoLines(output, url);
         }
 
         private List<YtDlpVideoInfo> FetchFromTab(string url, int? limit, string dateAfter, string cookiesFilePath = null)
@@ -526,6 +445,13 @@ namespace Streamarr.Core.Download.YtDlp
                 return new List<YtDlpVideoInfo>();
             }
 
+            var videos = ParseVideoLines(output, url);
+            _logger.Debug("Found {0} items from {1}", videos.Count, url);
+            return videos;
+        }
+
+        private List<YtDlpVideoInfo> ParseVideoLines(ProcessOutput output, string url)
+        {
             var videos = new List<YtDlpVideoInfo>();
 
             foreach (var line in output.Standard)
@@ -550,7 +476,6 @@ namespace Streamarr.Core.Download.YtDlp
                 }
             }
 
-            _logger.Debug("Found {0} items from {1}", videos.Count, url);
             return videos;
         }
 

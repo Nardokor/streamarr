@@ -50,7 +50,7 @@ namespace Streamarr.Core.Test.MetadataSource
                   .Returns(new List<string>());
 
             Mocker.GetMock<IYtDlpClient>()
-                  .Setup(c => c.GetChannelVideosFull(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string>(), It.IsAny<string>()))
+                  .Setup(c => c.GetMembersOnlyVideos(It.IsAny<string>(), It.IsAny<int?>()))
                   .Returns(new List<YtDlpVideoInfo>());
         }
 
@@ -309,126 +309,89 @@ namespace Streamarr.Core.Test.MetadataSource
             result[0].ContentType.Should().Be(ContentType.Upcoming);
         }
 
-        // ── FetchMembershipContent (via GetNewContent checkMembership=true) ──────
-        // FetchMembershipContent uses GetChannelVideosFull (non-flat mode) so yt-dlp
-        // visits each video page and correctly populates the availability field.
-        // Detection is based solely on availability = "subscriber_only" or "members_only".
+        // ── Members-only content (via GetNewContent checkMembership=true) ────────
 
-        [Test]
-        public void membership_content_should_be_detected_when_availability_is_subscriber_only()
+        private List<ContentMetadataResult> GetNewMembersContent(string cookies = "/fake/cookies.txt", DateTime? membersSince = null)
         {
-            // GetChannelVideosFull (full metadata, non-flat) returns a video with
-            // availability = "subscriber_only" — the primary detection mechanism.
             Subject.Definition = new MetadataSourceDefinition
             {
-                Settings = new YouTubeSettings { ApiKey = TestApiKey, CookiesFilePath = "/fake/cookies.txt" }
+                Settings = new YouTubeSettings { ApiKey = TestApiKey, CookiesFilePath = cookies }
             };
-
-            var platformUrl = "https://www.youtube.com/channel/" + TestChannelId;
-            var since = DateTime.UtcNow.AddDays(-1);
 
             Mocker.GetMock<IYouTubeApiClient>()
                   .Setup(c => c.GetPlaylistItems(TestApiKey, It.IsAny<string>(), It.IsAny<DateTime?>()))
-                  .Returns(new List<(string, DateTime)>());
+                  .Returns(new List<(string, DateTime)> { ("public1", DateTime.UtcNow) });
 
+            var result = Subject.GetNewContent("https://www.youtube.com/channel/" + TestChannelId, TestChannelId, null, true, membersSince).ToList();
+            ExceptionVerification.IgnoreWarns();
+            return result;
+        }
+
+        private void GivenMembersVideos(params string[] ids)
+        {
             Mocker.GetMock<IYtDlpClient>()
-                  .Setup(c => c.GetChannelVideosFull(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string>(), "/fake/cookies.txt"))
-                  .Returns(new List<YtDlpVideoInfo>
-                  {
-                      new YtDlpVideoInfo { Id = "members_vid1", Title = "Members Only Video", Availability = "subscriber_only" }
-                  });
+                  .Setup(c => c.GetMembersOnlyVideos(TestChannelId, It.IsAny<int?>()))
+                  .Returns(ids.Select(id => new YtDlpVideoInfo { Id = id, Title = "Listed " + id }).ToList());
+        }
 
-            var result = Subject.GetNewContent(platformUrl, TestChannelId, since, checkMembership: true).ToList();
-            ExceptionVerification.ExpectedWarns(1); // RSS returned no IDs — expected fallback
-
-            result.Should().HaveCount(1);
-            result[0].PlatformContentId.Should().Be("members_vid1");
-            result[0].IsMembers.Should().BeTrue();
+        private void GivenVideoDetails(params string[] ids)
+        {
+            Mocker.GetMock<IYouTubeApiClient>()
+                  .Setup(c => c.GetVideoDetails(It.IsAny<string>(), It.IsAny<IEnumerable<string>>()))
+                  .Returns<string, IEnumerable<string>>((_, wanted) => wanted.Intersect(ids)
+                      .Select(id => new YoutubeVideo { Id = id, Snippet = new YoutubeVideoSnippet { Title = "Details " + id } })
+                      .ToList());
         }
 
         [Test]
-        public void membership_content_should_be_detected_when_availability_is_members_only()
+        public void should_add_members_videos_with_details_where_available()
         {
-            // GetChannelVideosFull returns a video with availability = "members_only".
-            Subject.Definition = new MetadataSourceDefinition
-            {
-                Settings = new YouTubeSettings { ApiKey = TestApiKey, CookiesFilePath = "/fake/cookies.txt" }
-            };
+            GivenMembersVideos("m1", "m2");
+            GivenVideoDetails("public1", "m1");
 
-            var platformUrl = "https://www.youtube.com/channel/" + TestChannelId;
-            var since = DateTime.UtcNow.AddDays(-1);
+            var result = GetNewMembersContent();
 
-            Mocker.GetMock<IYouTubeApiClient>()
-                  .Setup(c => c.GetPlaylistItems(TestApiKey, It.IsAny<string>(), It.IsAny<DateTime?>()))
-                  .Returns(new List<(string, DateTime)>());
-
-            Mocker.GetMock<IYtDlpClient>()
-                  .Setup(c => c.GetChannelVideosFull(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string>(), "/fake/cookies.txt"))
-                  .Returns(new List<YtDlpVideoInfo>
-                  {
-                      new YtDlpVideoInfo { Id = "members_vid2", Title = "Members Only", Availability = "members_only" }
-                  });
-
-            var result = Subject.GetNewContent(platformUrl, TestChannelId, since, checkMembership: true).ToList();
-            ExceptionVerification.ExpectedWarns(1); // RSS returned no IDs — expected fallback
-
-            result.Should().HaveCount(1);
-            result[0].PlatformContentId.Should().Be("members_vid2");
-            result[0].IsMembers.Should().BeTrue();
+            result.Where(r => r.IsMembers).Select(r => r.Title).Should().BeEquivalentTo("Details m1", "Listed m2");
+            result.Single(r => r.PlatformContentId == "public1").IsMembers.Should().BeFalse();
         }
 
         [Test]
-        public void membership_content_should_not_include_video_without_members_availability()
+        public void should_flag_a_video_that_was_already_found_as_members_only()
         {
-            // GetChannelVideosFull returns a video with no availability field set (public video).
-            // Without availability = "subscriber_only" or "members_only" it must not be
-            // treated as members-only content.
-            Subject.Definition = new MetadataSourceDefinition
-            {
-                Settings = new YouTubeSettings { ApiKey = TestApiKey, CookiesFilePath = "/fake/cookies.txt" }
-            };
+            GivenMembersVideos("public1");
+            GivenVideoDetails("public1");
 
-            var platformUrl = "https://www.youtube.com/channel/" + TestChannelId;
-            var since = DateTime.UtcNow.AddDays(-1);
-
-            Mocker.GetMock<IYouTubeApiClient>()
-                  .Setup(c => c.GetPlaylistItems(TestApiKey, It.IsAny<string>(), It.IsAny<DateTime?>()))
-                  .Returns(new List<(string, DateTime)>());
-
-            Mocker.GetMock<IYtDlpClient>()
-                  .Setup(c => c.GetChannelVideosFull(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string>(), "/fake/cookies.txt"))
-                  .Returns(new List<YtDlpVideoInfo>
-                  {
-                      new YtDlpVideoInfo { Id = "public_vid1", Title = "Public Video", Availability = "public" }
-                  });
-
-            var result = Subject.GetNewContent(platformUrl, TestChannelId, since, checkMembership: true).ToList();
-            ExceptionVerification.ExpectedWarns(1); // RSS returned no IDs — expected fallback
-
-            result.Should().NotContain(r => r.IsMembers);
+            GetNewMembersContent().Should().ContainSingle(r => r.PlatformContentId == "public1" && r.IsMembers);
         }
 
         [Test]
-        public void membership_content_should_not_be_fetched_when_cookies_not_configured()
+        public void should_still_return_public_content_when_listing_members_videos_fails()
         {
-            Subject.Definition = new MetadataSourceDefinition
-            {
-                Settings = new YouTubeSettings { ApiKey = TestApiKey, CookiesFilePath = string.Empty }
-            };
-
-            var platformUrl = "https://www.youtube.com/channel/" + TestChannelId;
-            var since = DateTime.UtcNow.AddDays(-1);
-
-            Mocker.GetMock<IYouTubeApiClient>()
-                  .Setup(c => c.GetPlaylistItems(TestApiKey, It.IsAny<string>(), It.IsAny<DateTime?>()))
-                  .Returns(new List<(string, DateTime)>());
-
-            var result = Subject.GetNewContent(platformUrl, TestChannelId, since, checkMembership: true).ToList();
-            ExceptionVerification.ExpectedWarns(1); // RSS returned no IDs — expected fallback
-
-            // GetChannelVideosFull should NOT be called when cookies are not configured
+            GivenVideoDetails("public1");
             Mocker.GetMock<IYtDlpClient>()
-                  .Verify(c => c.GetChannelVideosFull(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+                  .Setup(c => c.GetMembersOnlyVideos(It.IsAny<string>(), It.IsAny<int?>()))
+                  .Throws(new InvalidOperationException("yt-dlp failed"));
+
+            GetNewMembersContent().Should().ContainSingle(r => r.PlatformContentId == "public1");
+        }
+
+        [Test]
+        public void should_list_all_members_videos_until_some_are_known()
+        {
+            GetNewMembersContent();
+            Mocker.GetMock<IYtDlpClient>().Verify(c => c.GetMembersOnlyVideos(TestChannelId, null), Times.Once);
+
+            GetNewMembersContent(membersSince: DateTime.UtcNow);
+            Mocker.GetMock<IYtDlpClient>().Verify(c => c.GetMembersOnlyVideos(TestChannelId, It.Is<int?>(l => l > 0)), Times.Once);
+        }
+
+        [Test]
+        public void should_not_list_members_videos_without_cookies()
+        {
+            GetNewMembersContent(cookies: string.Empty);
+
+            Mocker.GetMock<IYtDlpClient>()
+                  .Verify(c => c.GetMembersOnlyVideos(It.IsAny<string>(), It.IsAny<int?>()), Times.Never);
         }
 
         // ── GetLivestreamStatusUpdates ────────────────────────────────────────

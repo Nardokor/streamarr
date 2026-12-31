@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -18,6 +19,9 @@ namespace Streamarr.Core.Creators.Commands
         // Limit membership probes for None/Unknown channels to this many per scheduled run.
         // Active channels are always probed (they have accessible content to monitor).
         private const int MaxMembershipChecksPerRun = 5;
+
+        // Videos to try with cookies before concluding there is no membership.
+        private const int MembershipSampleSize = 5;
 
         private readonly ICreatorService _creatorService;
         private readonly IChannelService _channelService;
@@ -87,6 +91,9 @@ namespace Streamarr.Core.Creators.Commands
                 .OrderBy(ch => ch.LastMembershipCheck ?? DateTime.MinValue)
                 .ToList();
 
+            // Someone pressing refresh wants the current state, whatever was found last time.
+            var isManual = message.CreatorId.HasValue && message.Trigger == CommandTrigger.Manual;
+
             var membershipChecksUsed = 0;
             var membershipRateLimited = false;
 
@@ -94,7 +101,7 @@ namespace Streamarr.Core.Creators.Commands
             {
                 try
                 {
-                    RefreshChannel(channel, ref membershipChecksUsed, ref membershipRateLimited);
+                    RefreshChannel(channel, isManual, ref membershipChecksUsed, ref membershipRateLimited);
                 }
                 catch (Exception ex)
                 {
@@ -138,7 +145,7 @@ namespace Streamarr.Core.Creators.Commands
             }
         }
 
-        private void RefreshChannel(Channel channel, ref int membershipChecksUsed, ref bool membershipRateLimited)
+        private void RefreshChannel(Channel channel, bool isManual, ref int membershipChecksUsed, ref bool membershipRateLimited)
         {
             _logger.Info("Syncing channel '{0}' ({1})", channel.Title, channel.Platform);
 
@@ -149,7 +156,8 @@ namespace Streamarr.Core.Creators.Commands
                 return;
             }
 
-            // Determine whether to probe the membership tab this sync.
+            // Members-only videos are listed on every sync, which is cheap and needs no login. What is
+            // decided here is whether to find out with cookies if we can watch them.
             // Active: always probe (new members content may exist).
             // Unknown/None: probe up to MaxMembershipChecksPerRun times per run to avoid
             //   all bulk-imported channels checking simultaneously after their first week.
@@ -157,8 +165,9 @@ namespace Streamarr.Core.Creators.Commands
             var rateLimitedThisChannel = false;
 
             var membershipRecheckThreshold = TimeSpan.FromDays(30);
-            var shouldCheckMembership = !membershipRateLimited && channel.Platform == PlatformType.YouTube &&
-                channel.MembershipStatus switch
+            var listMembersContent = channel.Platform == PlatformType.YouTube;
+            var shouldCheckMembership = !membershipRateLimited && listMembersContent &&
+                (isManual || channel.MembershipStatus switch
                 {
                     MembershipStatus.Active  => true,
                     MembershipStatus.Unknown => membershipChecksUsed < MaxMembershipChecksPerRun,
@@ -166,14 +175,15 @@ namespace Streamarr.Core.Creators.Commands
                                                (channel.LastMembershipCheck == null ||
                                                 DateTime.UtcNow - channel.LastMembershipCheck.Value > membershipRecheckThreshold),
                     _                        => false
-                };
+                });
 
             // Gate the expensive per-video inaccessible re-probe separately.
             // For Active channels shouldCheckMembership is always true, so without this
             // the re-probe would fire on every sync — potentially hundreds of yt-dlp calls.
             var inaccessibleReprobeThreshold = TimeSpan.FromDays(30);
             var shouldReprobeInaccessible = shouldCheckMembership &&
-                (channel.MembershipStatus != MembershipStatus.Active ||
+                (isManual ||
+                 channel.MembershipStatus != MembershipStatus.Active ||
                  channel.LastMembershipCheck == null ||
                  DateTime.UtcNow - channel.LastMembershipCheck.Value > inaccessibleReprobeThreshold);
 
@@ -218,7 +228,7 @@ namespace Streamarr.Core.Creators.Commands
                 // video already in the DB and subtract 2 days as a buffer. On a first scan
                 // (no prior members content) membersSince is null so all history is scanned.
                 DateTime? membersSince = null;
-                if (shouldCheckMembership)
+                if (listMembersContent)
                 {
                     var lastMembersVideo = allChannelContentForSync
                         .Where(c => c.IsMembers && c.AirDateUtc.HasValue)
@@ -230,7 +240,7 @@ namespace Streamarr.Core.Creators.Commands
                     }
                 }
 
-                var newItems = source.GetNewContent(channel.PlatformUrl, channel.PlatformId, sinceCutoff, shouldCheckMembership, membersSince).ToList();
+                var newItems = source.GetNewContent(channel.PlatformUrl, channel.PlatformId, sinceCutoff, listMembersContent, membersSince).ToList();
 
                 _logger.Info(
                     "GetNewContent returned {0} item(s) for '{1}' ({2} members item(s))",
@@ -287,7 +297,6 @@ namespace Streamarr.Core.Creators.Commands
                         if (item.IsMembers && !existing.IsMembers)
                         {
                             existing.IsMembers = true;
-                            existing.IsAccessible = true; // resolved below
                             backfillItems.Add(existing);
                         }
 
@@ -325,135 +334,74 @@ namespace Streamarr.Core.Creators.Commands
                     });
                 }
 
-                // Two-phase accessibility probe for new members content.
-                // Phase 1: probe WITHOUT cookies (parallel) — YouTube always returns the
-                //   required tier in the error, giving us tier info without needing access.
-                // Phase 2: probe one video per unique tier WITH cookies — exit 0 = accessible.
-                // This avoids mis-reading "members_only" availability as inaccessible and
-                // keeps total probe count to (N videos) + (T unique tiers) instead of N.
-                var newMembersContent = added.Where(c => c.IsMembers).ToList();
-                if (newMembersContent.Any())
+                // Work out which members-only videos can be watched. backfillItems were already in the
+                // database and have only now turned out to be members-only.
+                var wasMember = channel.MembershipStatus == MembershipStatus.Active;
+                var undecided = added.Where(c => c.IsMembers).Concat(backfillItems).ToList();
+
+                if (!wasMember && shouldCheckMembership)
                 {
-                    _logger.Info("Discovering tiers for {0} new members video(s) (parallel, no cookies)...", newMembersContent.Count);
+                    // Earlier syncs may have listed videos without checking access to them.
+                    var backfillIds = backfillItems.Select(c => c.Id).ToHashSet();
+                    undecided.AddRange(allChannelContentForSync.Where(c => c.IsMembers && !backfillIds.Contains(c.Id)));
+                }
 
-                    // Maps content ID → tier name (empty string = base membership, any level grants access)
-                    var tierByContentId = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    Parallel.ForEach(
-                        newMembersContent,
-                        new ParallelOptions { MaxDegreeOfParallelism = 4 },
-                        content =>
-                        {
-                            var probe = source.ProbeContentAccessibility(content.PlatformContentId, withCookies: false);
-                            if (!string.IsNullOrEmpty(probe.RequiredTier))
-                            {
-                                // Tier-specific content — requires that level or higher
-                                tierByContentId[content.PlatformContentId] = probe.RequiredTier;
-                                content.MembershipTier = probe.RequiredTier;
-                            }
-                            else if (probe.IsNotMember)
-                            {
-                                // "Join this channel" with no tier — accessible to any member (base level)
-                                tierByContentId[content.PlatformContentId] = string.Empty;
-                            }
-                        });
+                if (undecided.Any())
+                {
+                    // Most channels have no membership, and probing each of their videos would get the
+                    // account rate-limited. So establish that there is one before looking any closer.
+                    var isMember = wasMember ||
+                                   (shouldCheckMembership && CanWatchAny(source, undecided, out rateLimitedThisChannel));
 
-                    // Phase 2: one probe per unique tier with cookies
-                    var uniqueTiers = tierByContentId.Values
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-
-                    _logger.Info("{0} unique tier(s) found — probing with cookies...", uniqueTiers.Count);
-
-                    var tierAccessible = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var tier in uniqueTiers)
+                    if (isMember)
                     {
-                        var sampleId = tierByContentId
-                            .First(kvp => string.Equals(kvp.Value, tier, StringComparison.OrdinalIgnoreCase))
-                            .Key;
-                        var probe = source.ProbeContentAccessibility(sampleId, withCookies: true);
-                        if (probe.IsRateLimited)
-                        {
-                            _logger.Warn("Rate-limited by YouTube during membership probe for '{0}' — aborting membership check for this run", channel.Title);
-                            rateLimitedThisChannel = true;
-                            membershipRateLimited = true;
-                            break;
-                        }
-
-                        tierAccessible[tier] = probe.IsAccessible;
-                        _logger.Debug("Tier '{0}': {1}", string.IsNullOrEmpty(tier) ? "(base)" : tier, probe.IsAccessible ? "accessible" : "inaccessible");
+                        rateLimitedThisChannel = !ResolveAccess(source, channel, undecided);
+                    }
+                    else if (!rateLimitedThisChannel)
+                    {
+                        undecided.ForEach(c => c.IsAccessible = false);
+                    }
+                    else
+                    {
+                        // Nothing learned about known videos; new ones stay locked until the next check.
+                        undecided.Where(c => c.Id == 0 || backfillItems.Contains(c)).ToList().ForEach(c => c.IsAccessible = false);
                     }
 
-                    // Phase 3: apply results — use tierByContentId so base-level videos
-                    // (empty tier, no MembershipTier stored) are resolved correctly
-                    var membershipConfirmedNew = false;
-                    foreach (var content in newMembersContent)
+                    membershipRateLimited |= rateLimitedThisChannel;
+
+                    // Only when a membership is first found, so turning the setting off sticks.
+                    if (!wasMember && !channel.DownloadMembers && undecided.Any(c => c.IsAccessible))
                     {
-                        var accessible = tierByContentId.TryGetValue(content.PlatformContentId, out var contentTier)
-                            && tierAccessible.TryGetValue(contentTier, out var result)
-                            && result;
-                        content.IsAccessible = accessible;
-                        if (accessible)
-                        {
-                            membershipConfirmedNew = true;
-                        }
-                        else if (content.ContentFileId <= 0)
+                        _logger.Info("Auto-enabling DownloadMembers for '{0}' — accessible members content confirmed", channel.Title);
+                        channel.DownloadMembers = true;
+                    }
+
+                    foreach (var content in undecided)
+                    {
+                        // The filter pass below decides about everything that is accessible.
+                        if (!content.IsAccessible && content.Status == ContentStatus.Missing)
                         {
                             content.Status = ContentStatus.Unwanted;
                         }
-                    }
 
-                    // Auto-enable DownloadMembers when accessible membership content is found
-                    // and the channel still has the default-off value. Covers channels added
-                    // before DefaultDownloadMembers=true was introduced, and any channel where
-                    // the user gained membership after the initial add.
-                    if (membershipConfirmedNew && !channel.DownloadMembers)
-                    {
-                        _logger.Info(
-                            "Auto-enabling DownloadMembers for '{0}' — accessible members content confirmed",
-                            channel.Title);
-                        channel.DownloadMembers = true;
-
-                        foreach (var content in newMembersContent.Where(c => c.IsAccessible && c.Status == ContentStatus.Unwanted))
+                        if (content.Id != 0)
                         {
-                            var passes = _contentFilterService.PassesFilter(content.Title, content.ContentType, channel, isMembers: true, isAccessible: true);
-                            if (passes)
-                            {
-                                content.Status = ContentStatus.Missing;
-                            }
+                            _contentService.UpdateContent(content);
                         }
                     }
 
                     _logger.Info(
-                        "New members probe for '{0}': {1} tier(s), {2}",
+                        "Members content of '{0}': {1} video(s) looked at, {2} accessible",
                         channel.Title,
-                        uniqueTiers.Count,
-                        membershipConfirmedNew ? "membership confirmed" : "no accessible tiers found");
-                }
-
-                // Parallel probes for backfill items then persist
-                if (backfillItems.Any())
-                {
-                    Parallel.ForEach(
-                        backfillItems,
-                        new ParallelOptions { MaxDegreeOfParallelism = 4 },
-                        existing =>
-                        {
-                            var probe = source.ProbeContentAccessibility(existing.PlatformContentId);
-                            existing.IsAccessible = probe.IsAccessible;
-                            _logger.Debug("Backfilling members flag for '{0}' (accessible: {1})", existing.PlatformContentId, probe.IsAccessible);
-                        });
-
-                    foreach (var existing in backfillItems)
-                    {
-                        _contentService.UpdateContent(existing);
-                    }
+                        undecided.Count,
+                        undecided.Count(c => c.IsAccessible));
                 }
 
                 // Re-probe existing inaccessible members items when checking membership.
                 // Handles the case where a user gains membership after content was first synced.
                 // Gated on shouldReprobeInaccessible rather than shouldCheckMembership so that
                 // Active channels (always shouldCheck=true) don't burn yt-dlp on every sync.
-                if (shouldReprobeInaccessible)
+                if (shouldReprobeInaccessible && wasMember)
                 {
                     var allMembersContent = _contentService.GetByChannelId(channel.Id)
                         .Where(c => c.IsMembers)
@@ -560,13 +508,9 @@ namespace Streamarr.Core.Creators.Commands
                 // Update membership status if we probed this sync and were not interrupted by rate-limiting.
                 if (shouldCheckMembership && !rateLimitedThisChannel)
                 {
-                    // Re-query the full channel content so we account for both newly-added
-                    // items and previously-existing accessible members content. Using only
-                    // `added` misses the case where all members content was already in the
-                    // DB from a prior sync (added would be empty → status wrongly set to None).
-                    var allChannelContent = added.Any()
-                        ? _contentService.GetByChannelId(channel.Id)
-                        : allChannelContentForSync;
+                    // Re-query: the probes above update other instances than the ones loaded at the
+                    // start, and content from earlier syncs counts as well.
+                    var allChannelContent = _contentService.GetByChannelId(channel.Id);
                     var hasAccessibleMembersContent = allChannelContent.Any(c => c.IsMembers && c.IsAccessible);
                     var newMembershipStatus = hasAccessibleMembersContent
                         ? MembershipStatus.Active
@@ -616,6 +560,95 @@ namespace Streamarr.Core.Creators.Commands
             {
                 _logger.Warn(ex, "Failed to check livestream status for channel '{0}'", channel.Title);
             }
+        }
+
+        private bool CanWatchAny(IMetadataSource source, List<Content.Content> membersContent, out bool rateLimited)
+        {
+            rateLimited = false;
+
+            // A stream that hasn't started fails the probe for everyone.
+            var sample = membersContent
+                .Where(c => c.ContentType != ContentType.Upcoming)
+                .OrderByDescending(c => c.AirDateUtc)
+                .Take(MembershipSampleSize);
+
+            foreach (var content in sample)
+            {
+                var probe = source.ProbeContentAccessibility(content.PlatformContentId, withCookies: true);
+
+                if (probe.IsRateLimited)
+                {
+                    rateLimited = true;
+                    return false;
+                }
+
+                if (probe.IsAccessible)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Sets IsAccessible and MembershipTier for a channel we have a membership of. First asks for
+        // each video without cookies, which makes YouTube name the required level, then tries one
+        // video per level with cookies. Returns false when rate-limited part way through.
+        private bool ResolveAccess(IMetadataSource source, Channel channel, List<Content.Content> membersContent)
+        {
+            // Content -> required level (empty = any member).
+            var levels = new ConcurrentDictionary<Content.Content, string>();
+
+            Parallel.ForEach(
+                membersContent,
+                new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                content =>
+                {
+                    var probe = source.ProbeContentAccessibility(content.PlatformContentId, withCookies: false);
+
+                    if (!string.IsNullOrEmpty(probe.RequiredTier))
+                    {
+                        content.MembershipTier = probe.RequiredTier;
+                        levels[content] = probe.RequiredTier;
+                    }
+                    else if (probe.IsNotMember)
+                    {
+                        levels[content] = string.Empty;
+                    }
+                });
+
+            foreach (var content in membersContent.Where(c => !levels.ContainsKey(c)))
+            {
+                // YouTube doesn't name a level before a stream starts. Assume we can watch it: marking
+                // it inaccessible would mean it is never recorded.
+                content.IsAccessible = content.ContentType == ContentType.Upcoming;
+            }
+
+            var rateLimited = false;
+
+            foreach (var level in levels.GroupBy(l => l.Value, l => l.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var accessible = false;
+
+                if (!rateLimited)
+                {
+                    var probe = source.ProbeContentAccessibility(level.First().PlatformContentId, withCookies: true);
+                    rateLimited = probe.IsRateLimited;
+                    accessible = probe.IsAccessible;
+                }
+
+                if (rateLimited)
+                {
+                    _logger.Warn("Rate-limited by YouTube during membership probe for '{0}' — aborting membership check for this run", channel.Title);
+                }
+
+                foreach (var content in level)
+                {
+                    content.IsAccessible = accessible;
+                }
+            }
+
+            return !rateLimited;
         }
 
         private void ResolveUnmatchedFiles(Channel channel, List<Content.Content> newContent)

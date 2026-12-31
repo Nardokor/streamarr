@@ -12,6 +12,9 @@ namespace Streamarr.Core.Messaging.Commands
     public class CommandExecutor : IHandle<ApplicationStartedEvent>,
                                    IHandle<ApplicationShutdownRequested>
     {
+        // Threads that downloads and recordings can never take from syncs, live checks and the like.
+        private const int ReservedThreads = 8;
+
         private readonly Logger _logger;
         private readonly IServiceFactory _serviceFactory;
         private readonly IManageCommandQueue _commandQueueManager;
@@ -19,6 +22,11 @@ namespace Streamarr.Core.Messaging.Commands
         private readonly IConfigService _configService;
 
         private static CancellationTokenSource _cancellationTokenSource;
+
+        // Downloads and live recordings together. Recordings have no limit of their own and can run for
+        // hours, so leave plenty of room next to the downloads; a waiting thread costs next to nothing.
+        public static int GetLongRunningLimit(IConfigService configService) =>
+            Math.Max(1, configService.YtDlpMaxConcurrentDownloads) + 30;
 
         public CommandExecutor(IServiceFactory serviceFactory,
                                IManageCommandQueue commandQueueManager,
@@ -129,9 +137,7 @@ namespace Streamarr.Core.Messaging.Commands
         {
             _cancellationTokenSource = new CancellationTokenSource();
 
-            // Thread pool must be large enough to never be the bottleneck for downloads.
-            // Actual concurrent download limiting is enforced by the semaphore in YtDlpClient.
-            var threadCount = Math.Max(20, _configService.YtDlpMaxConcurrentDownloads + 4);
+            var threadCount = GetLongRunningLimit(_configService) + ReservedThreads;
             _logger.Debug("Starting {0} command execution threads", threadCount);
 
             for (var i = 0; i < threadCount; i++)

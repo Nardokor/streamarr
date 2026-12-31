@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -29,7 +30,10 @@ namespace Streamarr.Core.Messaging.Commands
                     continue;
                 }
 
-                if (xProperty.DeclaringType == typeof(Command))
+                // Properties without a setter are derived from the others.
+                if (xProperty.DeclaringType == typeof(Command) ||
+                    !xProperty.CanWrite ||
+                    Attribute.IsDefined(xProperty, typeof(IgnoreInEqualityAttribute)))
                 {
                     continue;
                 }

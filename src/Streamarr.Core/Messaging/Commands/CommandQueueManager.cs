@@ -8,6 +8,8 @@ using Streamarr.Common;
 using Streamarr.Common.Composition;
 using Streamarr.Common.EnsureThat;
 using Streamarr.Common.Serializer;
+using Streamarr.Core.Configuration;
+using Streamarr.Core.Download;
 using Streamarr.Core.Exceptions;
 using Streamarr.Core.Lifecycle;
 using Streamarr.Core.Messaging.Events;
@@ -48,6 +50,7 @@ namespace Streamarr.Core.Messaging.Commands
                                    IServiceFactory serviceFactory,
                                    IEventAggregator eventAggregator,
                                    KnownTypes knownTypes,
+                                   IConfigService configService,
                                    Logger logger)
         {
             _repo = repo;
@@ -55,7 +58,13 @@ namespace Streamarr.Core.Messaging.Commands
             _knownTypes = knownTypes;
             _logger = logger;
 
-            _commandQueue = new CommandQueue();
+            _commandQueue = new CommandQueue
+            {
+                GroupLimit = group => group == DownloadContentCommand.DownloadGroup
+                    ? Math.Max(1, configService.YtDlpMaxConcurrentDownloads)
+                    : int.MaxValue,
+                LongRunningLimit = () => CommandExecutor.GetLongRunningLimit(configService)
+            };
         }
 
         public List<CommandModel> PushMany<TCommand>(List<TCommand> commands)
@@ -297,6 +306,8 @@ namespace Streamarr.Core.Messaging.Commands
                                 .ToList();
         }
 
+        // Others queue commands and look at the queue on startup, so it has to be restored first.
+        [EventHandleOrder(EventHandleOrder.First)]
         public void Handle(ApplicationStartedEvent message)
         {
             _logger.Trace("Orphaning incomplete commands");

@@ -257,7 +257,8 @@ namespace Streamarr.Core.Download
                             CreatorName = creator.Title,
                             ChannelName = channel.Title,
                             ContentType = content.ContentType,
-                            FileSize = result.FileSize
+                            FileSize = result.FileSize,
+                            FolderPath = creator.Path
                         }
                     });
 

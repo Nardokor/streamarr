@@ -6,6 +6,7 @@ namespace Streamarr.Core.Notifications
     public class NotificationService :
         IHandle<ContentGrabbedEvent>,
         IHandle<ContentDownloadedEvent>,
+        IHandle<CreatorFilesChangedEvent>,
         IHandle<LiveStreamStartedEvent>,
         IHandle<LiveStreamEndedEvent>,
         IHandle<ChannelAddedEvent>
@@ -35,6 +36,15 @@ namespace Streamarr.Core.Notifications
                 prov => prov.SupportsOnDownload,
                 prov => prov.OnDownload(message.Message),
                 "OnDownload");
+        }
+
+        public void Handle(CreatorFilesChangedEvent message)
+        {
+            Dispatch(
+                def => def.OnDownload,
+                prov => prov.SupportsOnDownload,
+                prov => prov.OnFilesChanged(message.FolderPath),
+                "OnFilesChanged");
         }
 
         public void Handle(LiveStreamStartedEvent message)

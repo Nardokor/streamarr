@@ -10,6 +10,8 @@ using Streamarr.Core.ContentFiles;
 using Streamarr.Core.Creators;
 using Streamarr.Core.Creators.Commands;
 using Streamarr.Core.Import;
+using Streamarr.Core.Messaging.Events;
+using Streamarr.Core.Notifications;
 using Streamarr.Core.Test.Framework;
 using ContentEntity = Streamarr.Core.Content.Content;
 
@@ -65,6 +67,8 @@ namespace Streamarr.Core.Test.Creators
             _content.Status.Should().Be(ContentStatus.Downloaded);
             Mocker.GetMock<IContentFileService>()
                   .Verify(s => s.AddContentFile(It.Is<ContentFile>(f => f.RelativePath == "Stream [vF9HLsAco4c].mp4")), Times.Once);
+            Mocker.GetMock<IEventAggregator>()
+                  .Verify(s => s.PublishEvent(It.Is<CreatorFilesChangedEvent>(e => e.FolderPath == _dir)), Times.Once);
         }
 
         [TestCase(ContentStatus.Unwanted, ".f140.mp4")]

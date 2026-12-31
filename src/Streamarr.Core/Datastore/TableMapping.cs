@@ -96,7 +96,11 @@ namespace Streamarr.Core.Datastore
             Mapper.Entity<NotificationDefinition>("Notifications").RegisterModel()
                   .Ignore(d => d.ImplementationName)
                   .Ignore(d => d.Message)
-                  .Ignore(d => d.SupportsOnDownload);
+                  .Ignore(d => d.SupportsOnGrab)
+                  .Ignore(d => d.SupportsOnDownload)
+                  .Ignore(d => d.SupportsOnLiveStreamStart)
+                  .Ignore(d => d.SupportsOnLiveStreamEnd)
+                  .Ignore(d => d.SupportsOnChannelAdded);
 
             Mapper.Entity<MetadataSourceDefinition>("MetadataSources").RegisterModel()
                   .Ignore(d => d.ImplementationName)

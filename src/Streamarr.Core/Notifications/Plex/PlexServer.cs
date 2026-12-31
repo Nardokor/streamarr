@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -7,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using FluentValidation.Results;
 using NLog;
+using Streamarr.Common.Disk;
 using Streamarr.Core.Configuration;
 
 namespace Streamarr.Core.Notifications.Plex
@@ -20,21 +22,28 @@ namespace Streamarr.Core.Notifications.Plex
             PropertyNameCaseInsensitive = true
         };
 
+        private readonly IPlexServerProxy _proxy;
         private readonly IConfigService _configService;
         private readonly Logger _logger;
 
-        public PlexServer(IConfigService configService, Logger logger)
+        public PlexServer(IPlexServerProxy proxy, IConfigService configService, Logger logger)
         {
+            _proxy = proxy;
             _configService = configService;
             _logger = logger;
         }
 
         public override string Name => "Plex Media Server";
 
-        public override void OnDownload(ContentDownloadedMessage message)
-        {
-            RefreshLibrary();
-        }
+        // Plex has no use for the events of a live stream that is still being recorded.
+        public override bool SupportsOnGrab => false;
+        public override bool SupportsOnLiveStreamStart => false;
+        public override bool SupportsOnLiveStreamEnd => false;
+        public override bool SupportsOnChannelAdded => false;
+
+        public override void OnDownload(ContentDownloadedMessage message) => ScanFolder(message.FolderPath);
+
+        public override void OnFilesChanged(string folderPath) => ScanFolder(folderPath);
 
         public override object RequestAction(string action, IDictionary<string, string> query)
         {
@@ -58,10 +67,8 @@ namespace Streamarr.Core.Notifications.Plex
 
             try
             {
-                var scheme = Settings.UseSsl ? "https" : "http";
-                var url = $"{scheme}://{Settings.Host}:{Settings.Port}/?X-Plex-Token={Settings.AuthToken}";
-                var response = _http.GetAsync(url).GetAwaiter().GetResult();
-                response.EnsureSuccessStatusCode();
+                var sections = _proxy.GetSections(Settings);
+                _logger.Info("Connected to Plex. Libraries: {0}", string.Join("; ", sections.Select(Describe)));
             }
             catch (Exception ex)
             {
@@ -117,21 +124,56 @@ namespace Streamarr.Core.Notifications.Plex
             return new { AuthToken = pin.AuthToken };
         }
 
-        private void RefreshLibrary()
+        private void ScanFolder(string folderPath)
         {
-            var scheme = Settings.UseSsl ? "https" : "http";
-            var url = $"{scheme}://{Settings.Host}:{Settings.Port}/library/sections/all/refresh?X-Plex-Token={Settings.AuthToken}";
-            var response = _http.GetAsync(url).GetAwaiter().GetResult();
+            var path = ToPlexPath(folderPath);
+            var sections = _proxy.GetSections(Settings);
+            var matching = sections.Where(s => s.Paths.Any(p => IsSameOrInside(path, p))).ToList();
 
-            if (!response.IsSuccessStatusCode)
+            foreach (var section in matching)
             {
-                _logger.Warn("Plex library refresh returned status {0}", response.StatusCode);
+                _logger.Debug("Asking Plex to scan '{0}' in library '{1}'", path, section.Title);
+                _proxy.Refresh(Settings, section.Key, path.FullPath);
             }
-            else
+
+            if (matching.Any())
             {
-                _logger.Debug("Plex library refresh triggered successfully");
+                return;
+            }
+
+            _logger.Warn(
+                "No Plex library contains '{0}', so all of them are scanned. If Plex sees this folder under another path, set the path mapping of the connection. Plex libraries: {1}",
+                path,
+                string.Join("; ", sections.Select(Describe)));
+
+            foreach (var section in sections)
+            {
+                _proxy.Refresh(Settings, section.Key);
             }
         }
+
+        private OsPath ToPlexPath(string folderPath)
+        {
+            var path = new OsPath(folderPath);
+
+            if (string.IsNullOrWhiteSpace(Settings.MapFrom) || string.IsNullOrWhiteSpace(Settings.MapTo))
+            {
+                return path;
+            }
+
+            var from = new OsPath(Settings.MapFrom);
+
+            return IsSameOrInside(path, Settings.MapFrom) ? new OsPath(Settings.MapTo) + (path - from) : path;
+        }
+
+        private static bool IsSameOrInside(OsPath path, string parent)
+        {
+            var parentPath = new OsPath(parent).AsDirectory();
+
+            return parentPath.Contains(path.AsDirectory());
+        }
+
+        private static string Describe(PlexSection section) => $"{section.Title} ({string.Join(", ", section.Paths)})";
 
         private static void AddPlexHeaders(HttpRequestMessage request, string clientId)
         {

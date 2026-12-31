@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using NLog;
 using Streamarr.Core.Datastore.Events;
@@ -16,6 +17,7 @@ namespace Streamarr.Core.Content
         List<Content> GetAllDownloadedOrMirrored();
         List<Content> GetAllDownloading();
         List<Content> GetAllLiveNow();
+        List<Content> GetUpcomingBetween(DateTime startUtc, DateTime endUtc);
         List<Content> GetAllRecording();
         List<Content> GetAllWanted();
         Content AddContent(Content content);
@@ -78,6 +80,11 @@ namespace Streamarr.Core.Content
         public List<Content> GetAllDownloading()
         {
             return _repo.GetAllDownloading();
+        }
+
+        public List<Content> GetUpcomingBetween(DateTime startUtc, DateTime endUtc)
+        {
+            return _repo.GetUpcomingBetween(startUtc, endUtc);
         }
 
         public List<Content> GetAllLiveNow()

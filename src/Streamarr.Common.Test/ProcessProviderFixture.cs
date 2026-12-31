@@ -54,6 +54,35 @@ namespace Streamarr.Common.Test
             ExceptionVerification.ExpectedWarns(1);
         }
 
+        [Test]
+        [Platform("Linux")]
+        public void StartAndCapture_should_stop_the_whole_process_tree_on_timeout()
+        {
+            var stopwatch = Stopwatch.StartNew();
+
+            // The background child keeps stdout open after the shell itself has exited.
+            var output = Subject.StartAndCapture("/bin/sh", "-c \"echo first; sleep 30 & sleep 30\"", null, TimeSpan.FromSeconds(1));
+
+            stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+            output.TimedOut.Should().BeTrue();
+            output.ExitCode.Should().NotBe(0);
+            output.Standard.Should().ContainSingle(l => l.Content == "first");
+            output.Error.Should().ContainSingle(l => l.Content.StartsWith("Timed out"));
+
+            ExceptionVerification.ExpectedWarns(1);
+        }
+
+        [Test]
+        [Platform("Linux")]
+        public void StartAndCapture_should_return_output_when_finished_in_time()
+        {
+            var output = Subject.StartAndCapture("/bin/sh", "-c \"echo done; exit 3\"", null, TimeSpan.FromSeconds(20));
+
+            output.TimedOut.Should().BeFalse();
+            output.ExitCode.Should().Be(3);
+            output.Standard.Should().ContainSingle(l => l.Content == "done");
+        }
+
         [TestCase(0)]
         [TestCase(-1)]
         [TestCase(9999)]

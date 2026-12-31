@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Moq;
 using NUnit.Framework;
 using Streamarr.Core.Channels;
+using Streamarr.Core.Content;
 using Streamarr.Core.Creators;
 using Streamarr.Core.Creators.Commands;
 using Streamarr.Core.Test.Framework;
 using Streamarr.Test.Common;
+using ContentEntity = Streamarr.Core.Content.Content;
 
 namespace Streamarr.Core.Test.Creators
 {
@@ -47,6 +50,19 @@ namespace Streamarr.Core.Test.Creators
             Mocker.GetMock<IChannelService>()
                   .Setup(s => s.GetByCreatorId(_creator.Id))
                   .Returns(new List<Channel> { _youtubeChannel, _twitchChannel });
+
+            GivenStreams(live: new[] { 10, 11 }, upcoming: Array.Empty<int>());
+        }
+
+        private void GivenStreams(int[] live, int[] upcoming)
+        {
+            Mocker.GetMock<IContentService>()
+                  .Setup(s => s.GetAllLiveNow())
+                  .Returns(live.Select(id => new ContentEntity { ChannelId = id }).ToList());
+
+            Mocker.GetMock<IContentService>()
+                  .Setup(s => s.GetUpcomingBetween(It.Is<DateTime>(d => d < DateTime.UtcNow), It.Is<DateTime>(d => d > DateTime.UtcNow)))
+                  .Returns(upcoming.Select(id => new ContentEntity { ChannelId = id }).ToList());
         }
 
         private void Execute()
@@ -84,6 +100,31 @@ namespace Streamarr.Core.Test.Creators
 
             Mocker.GetMock<ILivestreamStatusService>()
                   .Verify(s => s.RefreshLivestreamStatuses(It.IsAny<Channel>()), Times.Never);
+        }
+
+        [Test]
+        public void scheduled_check_should_only_look_at_channels_with_a_live_or_due_stream()
+        {
+            GivenStreams(live: Array.Empty<int>(), upcoming: new[] { 10 });
+
+            Execute();
+
+            Mocker.GetMock<ILivestreamStatusService>()
+                  .Verify(s => s.RefreshLivestreamStatuses(_youtubeChannel), Times.Once);
+            Mocker.GetMock<ILivestreamStatusService>()
+                  .Verify(s => s.RefreshLivestreamStatuses(_twitchChannel), Times.Never);
+        }
+
+        [Test]
+        public void manual_check_should_look_at_every_channel_of_the_creator()
+        {
+            GivenStreams(live: Array.Empty<int>(), upcoming: Array.Empty<int>());
+            Mocker.GetMock<ICreatorService>().Setup(s => s.GetCreator(1)).Returns(_creator);
+
+            Subject.Execute(new CheckLiveStreamsCommand { CreatorId = 1 });
+
+            Mocker.GetMock<ILivestreamStatusService>()
+                  .Verify(s => s.RefreshLivestreamStatuses(It.IsAny<Channel>()), Times.Exactly(2));
         }
 
         [TestCase(null, true)]

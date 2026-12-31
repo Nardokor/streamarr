@@ -7,6 +7,7 @@ using NLog;
 using Streamarr.Core.Channels;
 using Streamarr.Core.Content;
 using Streamarr.Core.ContentFiles;
+using Streamarr.Core.Download.YtDlp;
 using Streamarr.Core.Import;
 using Streamarr.Core.Messaging.Commands;
 
@@ -150,6 +151,16 @@ namespace Streamarr.Core.Creators.Commands
                         continue;
                     }
 
+                    if (content.Status == ContentStatus.Queued ||
+                        content.Status == ContentStatus.Downloading ||
+                        content.Status == ContentStatus.Recording ||
+                        content.Status == ContentStatus.Processing)
+                    {
+                        // The download that is still running will link the file itself.
+                        matchedIds.Add(content.PlatformContentId);
+                        continue;
+                    }
+
                     var fileInfo = new FileInfo(filePath);
                     var contentFile = _contentFileService.AddContentFile(new ContentFile
                     {
@@ -262,6 +273,12 @@ namespace Streamarr.Core.Creators.Commands
             {
                 var ext = Path.GetExtension(file).ToLowerInvariant();
                 if (!VideoExtensions.Contains(ext))
+                {
+                    continue;
+                }
+
+                // A leftover audio-only or video-only stream carries the same ID as the finished file.
+                if (YtDlpFileClassifier.IsIntermediate(Path.GetFileName(file)))
                 {
                     continue;
                 }

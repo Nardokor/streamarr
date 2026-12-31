@@ -249,7 +249,7 @@ namespace Streamarr.Core.Download
             if (!state.HasPreserved && last != null && last.Success && last.IsMergedOutput)
             {
                 _logger.Info("Live recording '{0}' completed in a single capture", request.PlatformContentId);
-                CleanUpResidualFiles(last.FilePath);
+                CleanUpResidualFiles(request, last.FilePath);
                 return last;
             }
 
@@ -259,7 +259,10 @@ namespace Streamarr.Core.Download
             Preserve(last, state);
 
             _logger.Info("Stream '{0}' ended; running final merge pass to complete the recording", request.PlatformContentId);
-            var final = RunAttempt(request, request.OnProgress, onStarted: null, keepPartialsOnFailure: false, keepFragments: false);
+
+            // Keep the partial files if this pass fails: once a stream is private or deleted they are
+            // the only copy. They are swept after a complete capture has been confirmed.
+            var final = RunAttempt(request, request.OnProgress, onStarted: null, keepPartialsOnFailure: true, keepFragments: false);
 
             return Reconcile(request, final, state);
         }
@@ -303,7 +306,7 @@ namespace Streamarr.Core.Download
                 TryDelete(preservedPath);
             }
 
-            CleanUpResidualFiles(authoritative);
+            CleanUpResidualFiles(request, authoritative);
 
             var size = _diskProvider.FileExists(authoritative) ? _diskProvider.GetFileSize(authoritative) : 0;
             _logger.Info("Live recording '{0}' finalized: {1} ({2} bytes)", request.PlatformContentId, authoritative, size);
@@ -312,8 +315,8 @@ namespace Streamarr.Core.Download
         }
 
         // Recording stopped before a confirmed end (cancelled or budget exhausted). Keep the best
-        // partial we captured rather than losing it; fragments are left in place so a later retry
-        // can still resume.
+        // partial we captured rather than losing it. Without a capture the fragments are left in
+        // place so a later retry can still resume.
         private YtDlpDownloadResult BestEffort(LiveRecordingRequest request, YtDlpDownloadResult last, PreservationState state)
         {
             Preserve(last, state);
@@ -340,6 +343,10 @@ namespace Streamarr.Core.Download
 
             var size = _diskProvider.FileExists(preservedPath) ? _diskProvider.GetFileSize(preservedPath) : 0;
             _logger.Info("Live recording '{0}' stopped; keeping best partial capture {1} ({2} bytes)", request.PlatformContentId, preservedPath, size);
+
+            // The content is about to be marked as downloaded, so nothing will resume from the
+            // fragments. The sweep leaves them alone if they hold more than the capture does.
+            CleanUpResidualFiles(request, preservedPath);
 
             return new YtDlpDownloadResult { Success = true, FilePath = preservedPath, FileSize = size, IsMergedOutput = true };
         }
@@ -385,9 +392,10 @@ namespace Streamarr.Core.Download
             }
         }
 
-        // Removes yt-dlp's leftover fragments / per-format intermediates that share the output's base
-        // name. Safe: only siblings beginning with "<base>." that look like intermediates are touched.
-        private void CleanUpResidualFiles(string finalOutputPath)
+        // Removes yt-dlp's leftover fragments / per-format streams of this recording. A stream renamed
+        // while live leaves files under more than one title, so match on the "[id]." marker as well as
+        // on the output's base name. Nothing is removed if the leftovers hold more than the output.
+        private void CleanUpResidualFiles(LiveRecordingRequest request, string finalOutputPath)
         {
             if (string.IsNullOrEmpty(finalOutputPath))
             {
@@ -408,18 +416,40 @@ namespace Streamarr.Core.Download
                     return;
                 }
 
-                foreach (var file in _diskProvider.GetFiles(dir, recursive: false))
-                {
-                    if (string.Equals(file, finalOutputPath, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
+                var idMarker = $"[{request.PlatformContentId}].";
 
-                    var fileName = Path.GetFileName(file);
-                    if (fileName.StartsWith(prefix, StringComparison.Ordinal) && IsIntermediate(fileName))
+                var leftovers = _diskProvider.GetFiles(dir, recursive: false)
+                    .Where(f => !string.Equals(f, finalOutputPath, StringComparison.Ordinal))
+                    .Where(f =>
                     {
-                        TryDelete(file);
-                    }
+                        var name = Path.GetFileName(f);
+                        return (name.StartsWith(prefix, StringComparison.Ordinal) || name.Contains(idMarker, StringComparison.Ordinal)) &&
+                               !name.EndsWith(YtDlpFileClassifier.PreservedCaptureSuffix, StringComparison.Ordinal) &&
+                               IsIntermediate(name);
+                    })
+                    .ToList();
+
+                // Each title holds its own copy of the streams, so compare with the largest set.
+                var streamTotal = leftovers
+                    .Where(f => YtDlpFileClassifier.IsFormatStream(Path.GetFileName(f)))
+                    .GroupBy(f => Path.GetFileName(f).Substring(0, Path.GetFileName(f).LastIndexOf(']') + 1))
+                    .Select(g => g.Sum(f => _diskProvider.GetFileSize(f)))
+                    .DefaultIfEmpty(0)
+                    .Max();
+
+                if (_diskProvider.GetFileSize(finalOutputPath) < streamTotal * YtDlpFileClassifier.CompleteCaptureRatio)
+                {
+                    _logger.Warn(
+                        "Keeping {0} leftover file(s) of '{1}': they hold more data than {2}",
+                        leftovers.Count,
+                        request.PlatformContentId,
+                        finalOutputPath);
+                    return;
+                }
+
+                foreach (var file in leftovers)
+                {
+                    TryDelete(file);
                 }
             }
             catch (Exception ex)
@@ -450,7 +480,7 @@ namespace Streamarr.Core.Download
         {
             var dir = Path.GetDirectoryName(outputFile) ?? string.Empty;
             var name = Path.GetFileNameWithoutExtension(outputFile);
-            return Path.Combine(dir, name + ".recovering.tmp");
+            return Path.Combine(dir, name + YtDlpFileClassifier.PreservedCaptureSuffix);
         }
 
         private YtDlpDownloadResult RunAttempt(LiveRecordingRequest request, Action<YtDlpProgress> onProgress, Action onStarted, bool keepPartialsOnFailure, bool keepFragments)

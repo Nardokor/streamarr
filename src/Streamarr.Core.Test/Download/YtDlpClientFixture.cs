@@ -9,6 +9,7 @@ using Streamarr.Common.Processes;
 using Streamarr.Core.Configuration;
 using Streamarr.Core.Download.YtDlp;
 using Streamarr.Core.Test.Framework;
+using Streamarr.Test.Common;
 
 namespace Streamarr.Core.Test.Download
 {
@@ -66,13 +67,25 @@ namespace Streamarr.Core.Test.Download
             GetDownloadArgs(title).Should().Contain($@"--replace-in-metadata title ""(?s)^.*$"" {expected} --");
         }
 
+        [Test]
+        public void probe_should_not_report_a_timeout_as_inaccessible()
+        {
+            Mocker.GetMock<IProcessProvider>()
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
+                  .Returns(new ProcessOutput { ExitCode = -1, TimedOut = true });
+
+            Subject.ProbeVideoAccessibility("vid").IsRateLimited.Should().BeTrue();
+
+            ExceptionVerification.ExpectedWarns(1);
+        }
+
         // ── IsAvailable ───────────────────────────────────────────────────────
 
         [Test]
         public void is_available_should_return_true_when_version_string_returned()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput("2024.01.01"));
 
             Subject.IsAvailable().Should().BeTrue();
@@ -82,7 +95,7 @@ namespace Streamarr.Core.Test.Download
         public void is_available_should_return_false_when_process_throws()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null, It.IsAny<TimeSpan>()))
                   .Throws(new Exception("yt-dlp not found"));
 
             Subject.IsAvailable().Should().BeFalse();
@@ -92,7 +105,7 @@ namespace Streamarr.Core.Test.Download
         public void is_available_should_return_false_when_exit_code_is_nonzero()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null, It.IsAny<TimeSpan>()))
                   .Returns(ErrorOutput());
 
             Subject.IsAvailable().Should().BeFalse();
@@ -104,7 +117,7 @@ namespace Streamarr.Core.Test.Download
         public void get_version_should_return_trimmed_first_line()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput("  2024.01.01  "));
 
             Subject.GetVersion().Should().Be("2024.01.01");
@@ -114,7 +127,7 @@ namespace Streamarr.Core.Test.Download
         public void get_version_should_throw_when_exit_code_is_nonzero()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", "--version", null, It.IsAny<TimeSpan>()))
                   .Returns(ErrorOutput(1));
 
             Action act = () => Subject.GetVersion();
@@ -131,7 +144,7 @@ namespace Streamarr.Core.Test.Download
             var json = "{\"channel\":\"Test Channel\",\"channel_id\":\"UCtest123\",\"channel_url\":\"https://youtube.com/c/test\",\"description\":\"\",\"thumbnail\":\"\",\"uploader\":\"\",\"uploader_id\":\"\",\"uploader_url\":\"\",\"entries\":[]}";
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput(json));
 
             var result = Subject.GetChannelInfo("https://www.youtube.com/@test");
@@ -144,7 +157,7 @@ namespace Streamarr.Core.Test.Download
         public void get_channel_info_should_throw_when_exit_code_is_nonzero()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
                   .Returns(ErrorOutput(1, "Unable to extract channel info"));
 
             Action act = () => Subject.GetChannelInfo("https://www.youtube.com/@missing");
@@ -161,7 +174,7 @@ namespace Streamarr.Core.Test.Download
             var json = "{\"id\":\"abc123\",\"title\":\"Test Video\",\"description\":\"desc\",\"thumbnail\":\"\",\"upload_date\":\"20240101\",\"channel\":\"Test\",\"channel_id\":\"UCtest\",\"channel_url\":\"\",\"uploader_url\":\"\",\"webpage_url\":\"\"}";
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput(json));
 
             var result = Subject.GetVideoInfo("https://www.youtube.com/watch?v=abc123");
@@ -174,7 +187,7 @@ namespace Streamarr.Core.Test.Download
         public void get_video_info_should_throw_when_exit_code_is_nonzero()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
                   .Returns(ErrorOutput(1, "Video unavailable"));
 
             Action act = () => Subject.GetVideoInfo("https://www.youtube.com/watch?v=gone");
@@ -193,15 +206,15 @@ namespace Streamarr.Core.Test.Download
             var stream1Json = "{\"id\":\"stream1\",\"title\":\"Stream 1\",\"description\":\"\",\"thumbnail\":\"\",\"upload_date\":\"20240101\",\"channel\":\"\",\"channel_id\":\"\",\"channel_url\":\"\",\"uploader_url\":\"\",\"webpage_url\":\"\"}";
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("/videos")), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("/videos")), null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput(video1Json));
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("/shorts")), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("/shorts")), null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput(short1Json));
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("/streams")), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.Is<string>(a => a.Contains("/streams")), null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput(stream1Json));
 
             var result = Subject.GetChannelVideos("https://www.youtube.com/c/test");
@@ -216,7 +229,7 @@ namespace Streamarr.Core.Test.Download
             var sharedJson = "{\"id\":\"shared1\",\"title\":\"Shared\",\"description\":\"\",\"thumbnail\":\"\",\"upload_date\":\"20240101\",\"channel\":\"\",\"channel_id\":\"\",\"channel_url\":\"\",\"uploader_url\":\"\",\"webpage_url\":\"\"}";
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
                   .Returns(OkOutput(sharedJson));
 
             var result = Subject.GetChannelVideos("https://www.youtube.com/c/test");
@@ -231,9 +244,9 @@ namespace Streamarr.Core.Test.Download
             var capturedArgs = new List<string>();
 
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
-                  .Callback<string, string, System.Collections.Specialized.StringDictionary>(
-                      (_, args, __) => capturedArgs.Add(args))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
+                  .Callback<string, string, StringDictionary, TimeSpan>(
+                      (_, args, _, _) => capturedArgs.Add(args))
                   .Returns(OkOutput());
 
             Subject.GetChannelVideos("https://www.youtube.com/c/test/videos");
@@ -246,7 +259,7 @@ namespace Streamarr.Core.Test.Download
         public void get_channel_videos_should_return_empty_list_when_all_tabs_fail()
         {
             Mocker.GetMock<IProcessProvider>()
-                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null))
+                  .Setup(p => p.StartAndCapture("yt-dlp", It.IsAny<string>(), null, It.IsAny<TimeSpan>()))
                   .Returns(ErrorOutput(1, "tab unavailable"));
 
             var result = Subject.GetChannelVideos("https://www.youtube.com/c/test");

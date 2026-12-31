@@ -8,6 +8,7 @@ using Streamarr.Core.Channels;
 using Streamarr.Core.Content;
 using Streamarr.Core.ContentFiles;
 using Streamarr.Core.Creators;
+using Streamarr.Core.Download.YtDlp;
 using Streamarr.Core.Extras;
 using Streamarr.Core.MetadataSource;
 using Streamarr.Core.Profiles.Qualities;
@@ -233,6 +234,12 @@ namespace Streamarr.Core.Import
             {
                 var ext = Path.GetExtension(file).ToLowerInvariant();
                 if (!VideoExtensions.Contains(ext))
+                {
+                    continue;
+                }
+
+                // A leftover audio-only or video-only stream carries the same ID as the finished file.
+                if (YtDlpFileClassifier.IsIntermediate(Path.GetFileName(file)))
                 {
                     continue;
                 }

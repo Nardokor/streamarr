@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -203,6 +204,14 @@ namespace Streamarr.Core.MetadataSource.YouTube
             if (!response.IsSuccessStatusCode)
             {
                 var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                // Every channel with public videos has an uploads playlist.
+                if (response.StatusCode == HttpStatusCode.NotFound && body.Contains("playlistNotFound"))
+                {
+                    throw new ChannelUnavailableException(
+                        "YouTube has no videos for it. It was probably deleted or made private; turn off monitoring to stop checking it.");
+                }
+
                 throw new InvalidOperationException(
                     $"YouTube API returned {(int)response.StatusCode}: {body}");
             }

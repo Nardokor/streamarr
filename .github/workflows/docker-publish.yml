@@ -32,6 +32,11 @@ jobs:
           global-json-file: global.json
 
       # Package audit warnings are not fatal here, matching the Dockerfile.
+      # Some tests load the platform assembly from the shared output folder at runtime,
+      # so it has to be built even though no test project references it.
+      - name: Build platform assembly
+        run: dotnet build src/Streamarr.Mono.Test/Streamarr.Mono.Test.csproj -p:TreatWarningsAsErrors=false
+
       - name: Test
         run: >
           dotnet test src/Streamarr.${{ matrix.project }}.Test/Streamarr.${{ matrix.project }}.Test.csproj

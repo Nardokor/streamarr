@@ -116,6 +116,65 @@ namespace Streamarr.Core.Test.Creators
             _known.ContentType.Should().Be(expected);
         }
 
+        // The channel's own source calls every stream finished; YouTube knows better.
+        private Mock<IMetadataSource> GivenDelegate(params ContentMetadataResult[] details)
+        {
+            _channel.Platform = PlatformType.Patreon;
+            _source.SetupGet(s => s.Platform).Returns(PlatformType.Patreon);
+            _source.SetupGet(s => s.LivestreamDelegatePlatform).Returns(PlatformType.YouTube);
+
+            var youTube = new Mock<IMetadataSource>();
+            youTube.Setup(s => s.GetContentMetadataBatch(new[] { "FQY4D73pgW8" })).Returns(details);
+
+            Mocker.GetMock<IMetadataSourceFactory>().Setup(f => f.GetByPlatform(PlatformType.Patreon)).Returns(_source.Object);
+            Mocker.GetMock<IMetadataSourceFactory>().Setup(f => f.GetByPlatform(PlatformType.YouTube)).Returns(youTube.Object);
+
+            return youTube;
+        }
+
+        [TestCase(ContentType.Vod, ContentType.Upcoming)]
+        [TestCase(ContentType.Upcoming, ContentType.Live)]
+        [TestCase(ContentType.Live, ContentType.Vod)]
+        public void should_take_the_state_of_a_stream_from_the_delegate(ContentType known, ContentType reported)
+        {
+            _known.ContentType = known;
+            GivenDelegate(new ContentMetadataResult { PlatformContentId = "FQY4D73pgW8", ContentType = reported, AirDateUtc = Started });
+
+            Refresh();
+
+            _known.ContentType.Should().Be(reported);
+            _known.AirDateUtc.Should().Be(Started);
+        }
+
+        [TestCase(ContentType.Live)]
+        [TestCase(ContentType.Upcoming)]
+        public void should_not_end_a_stream_when_the_delegate_has_no_answer(ContentType known)
+        {
+            _known.ContentType = known;
+            _known.AirDateUtc = Started;
+            _known.Status = ContentStatus.Recording;
+            GivenDelegate();
+
+            Refresh();
+
+            _known.ContentType.Should().Be(known);
+            _known.AirDateUtc.Should().Be(Started);
+            VerifySaved(Times.Never());
+        }
+
+        [Test]
+        public void should_not_ask_the_delegate_about_posts_it_does_not_host()
+        {
+            var youTube = GivenDelegate();
+            _source.Setup(s => s.GetNewContent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()))
+                   .Returns(new[] { new ContentMetadataResult { PlatformContentId = "179883790", Title = "Post" } });
+
+            Refresh();
+
+            youTube.Verify(s => s.GetContentMetadataBatch(It.IsAny<IEnumerable<string>>()), Times.Never);
+            Mocker.GetMock<IContentService>().Verify(s => s.AddContents(It.Is<List<ContentEntity>>(l => l.Count == 1)), Times.Once);
+        }
+
         [TestCase(0, 0, 90)]
         [TestCase(0, 100, 90)]
         [TestCase(7, 0, 90)]

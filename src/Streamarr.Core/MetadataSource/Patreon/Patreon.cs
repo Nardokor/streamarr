@@ -60,6 +60,9 @@ namespace Streamarr.Core.MetadataSource.Patreon
         public override string Name => "Patreon";
         public override PlatformType Platform => PlatformType.Patreon;
 
+        // Streams are unlisted YouTube videos, often posted days before they start.
+        public override PlatformType LivestreamDelegatePlatform => PlatformType.YouTube;
+
         // ── Validation ─────────────────────────────────────────────────────────
 
         public override ValidationResult Test()
@@ -268,7 +271,7 @@ namespace Streamarr.Core.MetadataSource.Patreon
         public override IEnumerable<ContentStatusUpdate> GetLivestreamStatusUpdates(
             IEnumerable<string> platformContentIds)
         {
-            // Patreon does not support live streams.
+            // Its streams are on YouTube; see LivestreamDelegatePlatform.
             return Enumerable.Empty<ContentStatusUpdate>();
         }
 

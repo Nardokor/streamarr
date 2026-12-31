@@ -6,13 +6,41 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [Core, Common, Host, Api, Libraries, Mono, Update]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      # Package audit warnings are not fatal here, matching the Dockerfile.
+      - name: Test
+        run: >
+          dotnet test src/Streamarr.${{ matrix.project }}.Test/Streamarr.${{ matrix.project }}.Test.csproj
+          -p:TreatWarningsAsErrors=false
+          --filter "Category!=ManualTest&Category!=IntegrationTest"
+
   build-and-push:
+    needs: test
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read

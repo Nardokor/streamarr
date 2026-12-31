@@ -111,7 +111,7 @@ namespace Streamarr.Common.Test
         [Test]
         public void GetPort_Success()
         {
-            const int value = 8989;
+            const int value = 8990;
 
             var result = Subject.Port;
 

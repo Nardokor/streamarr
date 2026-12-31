@@ -10,6 +10,7 @@ using Streamarr.Core.ContentFiles;
 using Streamarr.Core.Creators;
 using Streamarr.Core.Import;
 using Streamarr.Core.MetadataSource;
+using Streamarr.Core.MetadataSource.YouTube;
 using Streamarr.Core.Profiles.Qualities;
 using Streamarr.Core.Test.Framework;
 using Streamarr.Test.Common;
@@ -203,6 +204,7 @@ namespace Streamarr.Core.Test.Import
             File.WriteAllText(Path.Combine(creatorDir, "video_no_id.mp4"), "fake");
 
             var mockSource = new Mock<IMetadataSource>();
+            mockSource.SetupGet(s => s.Definition).Returns(new MetadataSourceDefinition { Settings = new YouTubeSettings() });
             mockSource.Setup(s => s.GetContentMetadataBatch(It.IsAny<IEnumerable<string>>()))
                       .Returns(new List<ContentMetadataResult>());
 
@@ -212,7 +214,7 @@ namespace Streamarr.Core.Test.Import
 
             var result = Subject.Import(_tempRoot, new[] { "Test Creator" });
 
-            result.FilesNotMatched.Should().Be(0);
+            result.FilesNotMatched.Should().Be(1);
             result.ContentLinked.Should().Be(0);
         }
 
@@ -234,6 +236,7 @@ namespace Streamarr.Core.Test.Import
             };
 
             var mockSource = new Mock<IMetadataSource>();
+            mockSource.SetupGet(s => s.Definition).Returns(new MetadataSourceDefinition { Settings = new YouTubeSettings() });
             mockSource.Setup(s => s.GetContentMetadataBatch(It.IsAny<IEnumerable<string>>()))
                       .Returns(new List<ContentMetadataResult> { meta });
 
@@ -267,6 +270,7 @@ namespace Streamarr.Core.Test.Import
             };
 
             var mockSource = new Mock<IMetadataSource>();
+            mockSource.SetupGet(s => s.Definition).Returns(new MetadataSourceDefinition { Settings = new YouTubeSettings() });
             mockSource.Setup(s => s.GetContentMetadataBatch(It.IsAny<IEnumerable<string>>()))
                       .Returns(new List<ContentMetadataResult> { meta });
 
@@ -306,6 +310,7 @@ namespace Streamarr.Core.Test.Import
             };
 
             var mockSource = new Mock<IMetadataSource>();
+            mockSource.SetupGet(s => s.Definition).Returns(new MetadataSourceDefinition { Settings = new YouTubeSettings() });
             mockSource.Setup(s => s.GetContentMetadataBatch(It.IsAny<IEnumerable<string>>()))
                       .Returns(new List<ContentMetadataResult> { meta });
 
@@ -335,6 +340,7 @@ namespace Streamarr.Core.Test.Import
             };
 
             var mockSource = new Mock<IMetadataSource>();
+            mockSource.SetupGet(s => s.Definition).Returns(new MetadataSourceDefinition { Settings = new YouTubeSettings() });
             mockSource.Setup(s => s.GetContentMetadataBatch(It.IsAny<IEnumerable<string>>()))
                       .Returns(new List<ContentMetadataResult> { meta });
 

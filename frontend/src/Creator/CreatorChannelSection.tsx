@@ -253,14 +253,20 @@ function CreatorChannelSection({ channel, content }: CreatorChannelSectionProps)
   const { updateChannel, isUpdating } = useUpdateChannel(channel.id, channel.creatorId);
   const { deleteChannel } = useDeleteChannel(channel.id, channel.creatorId);
   const executeCommand = useExecuteCommand();
-  const isRefreshing = useCommandExecuting(CommandNames.RefreshCreator, { creatorId: channel.creatorId });
+  const isRefreshingCreator = useCommandExecuting(CommandNames.RefreshCreator, {
+    creatorId: channel.creatorId,
+    channelId: null,
+    platform: null,
+  });
+  const isRefreshingChannel = useCommandExecuting(CommandNames.RefreshCreator, { channelId: channel.id });
+  const isRefreshing = isRefreshingCreator || isRefreshingChannel;
 
   const handleRefreshChannel = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
-      executeCommand({ name: CommandNames.RefreshCreator, creatorId: channel.creatorId });
+      executeCommand({ name: CommandNames.RefreshCreator, creatorId: channel.creatorId, channelId: channel.id });
     },
-    [executeCommand, channel.creatorId]
+    [executeCommand, channel.creatorId, channel.id]
   );
 
   const handleRecheckMembership = useCallback(
@@ -272,7 +278,7 @@ function CreatorChannelSection({ channel, content }: CreatorChannelSectionProps)
         {
           onSuccess: () =>
             executeCommand(
-              { name: CommandNames.RefreshCreator, creatorId: channel.creatorId },
+              { name: CommandNames.RefreshCreator, creatorId: channel.creatorId, channelId: channel.id },
               () => queryClient.invalidateQueries({ queryKey: [`/channel/creator/${channel.creatorId}`] })
             ),
         }

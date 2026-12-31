@@ -118,6 +118,21 @@ namespace Streamarr.Core.Test.Creators
             _sourceStub.Verify(s => s.GetNewContent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()), Times.Never);
         }
 
+        [Test]
+        public void should_only_sync_the_requested_channel()
+        {
+            var other = new Channel { Id = 11, CreatorId = 1, Title = "Other", Platform = PlatformType.YouTube, PlatformUrl = "https://youtube.com/@other", Monitored = true };
+            Mocker.GetMock<IChannelService>().Setup(s => s.GetByCreatorId(_creator.Id)).Returns(new List<Channel> { _channel, other });
+
+            var command = new RefreshCreatorCommand { CreatorId = 1, ChannelId = 11 };
+            Subject.Execute(command);
+
+            _sourceStub.Verify(s => s.GetNewContent("https://youtube.com/@other", It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()), Times.Once);
+            _sourceStub.Verify(s => s.GetNewContent(_channel.PlatformUrl, It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<DateTime?>()), Times.Never);
+            Mocker.GetMock<ICreatorAvatarService>().Verify(s => s.DownloadAvatar(It.IsAny<Creator>()), Times.Never);
+            Assert.That(command.UpdateScheduledTask, Is.False);
+        }
+
         // ── Channel skipping ──────────────────────────────────────────────────
 
         [Test]

@@ -154,10 +154,10 @@ function ChannelBulkSettings() {
   );
 
   const handleRefresh = useCallback(() => {
-    selectedCreatorIds.forEach((creatorId) =>
-      executeCommand({ name: CommandNames.RefreshCreator, creatorId })
+    selectedChannels.forEach(({ id: channelId, creatorId }) =>
+      executeCommand({ name: CommandNames.RefreshCreator, creatorId, channelId })
     );
-  }, [executeCommand, selectedCreatorIds]);
+  }, [executeCommand, selectedChannels]);
 
   const handleCheckLive = useCallback(() => {
     selectedCreatorIds.forEach((creatorId) =>

@@ -23,7 +23,11 @@ function CreatorRow({ creator, stats }: CreatorRowProps) {
   const { data: content } = useCreatorContent(id);
 
   const executeCommand = useExecuteCommand();
-  const isRefreshing = useCommandExecuting(CommandNames.RefreshCreator, { creatorId: id });
+  const isRefreshing = useCommandExecuting(CommandNames.RefreshCreator, {
+    creatorId: id,
+    channelId: null,
+    platform: null,
+  });
   const isDownloading = useCommandExecuting(CommandNames.DownloadMissingContent, { creatorId: id });
   const { updateCreator, isUpdating } = useUpdateCreator(id);
 

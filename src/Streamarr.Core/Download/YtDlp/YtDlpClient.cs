@@ -107,6 +107,20 @@ namespace Streamarr.Core.Download.YtDlp
             PropertyNameCaseInsensitive = true
         };
 
+        // Upper bounds for calls that would otherwise block a sync forever when yt-dlp hangs. They are
+        // generous: --socket-timeout already handles slow connections.
+        private static readonly TimeSpan VersionTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan LookupTimeout = TimeSpan.FromMinutes(3);
+        private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ListingTimeout = TimeSpan.FromMinutes(15);
+
+        // Visits every video page individually.
+        private static readonly TimeSpan FullListingTimeout = TimeSpan.FromMinutes(45);
+
+        // How long a download may print nothing. Merging a long recording is silent, so this has to
+        // cover rewriting tens of gigabytes on a slow disk.
+        private static readonly TimeSpan DownloadStallLimit = TimeSpan.FromHours(1);
+
         private readonly ConcurrentDictionary<int, Process> _activeDownloads = new();
         private readonly ConcurrentDictionary<int, CancellationTokenSource> _slotWaiters = new();
         private readonly DownloadSlotPool _slotPool;
@@ -186,7 +200,7 @@ namespace Streamarr.Core.Download.YtDlp
                 var denoPath = !string.IsNullOrWhiteSpace(Settings.DenoBinaryPath)
                     ? Settings.DenoBinaryPath
                     : "deno";
-                var output = _processProvider.StartAndCapture(denoPath, "--version");
+                var output = _processProvider.StartAndCapture(denoPath, "--version", null, VersionTimeout);
                 return output.ExitCode == 0;
             }
             catch
@@ -197,7 +211,7 @@ namespace Streamarr.Core.Download.YtDlp
 
         public string GetVersion()
         {
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, "--version");
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, "--version", null, VersionTimeout);
 
             if (output.ExitCode != 0)
             {
@@ -212,7 +226,7 @@ namespace Streamarr.Core.Download.YtDlp
             // --update-to nightly pulls from the yt-dlp nightly release channel.
             // If the binary is not writable (e.g. running as non-root in Docker),
             // this will throw and the caller should handle gracefully.
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, "--update-to nightly");
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, "--update-to nightly", null, UpdateTimeout);
             var combined = string.Join('\n', System.Linq.Enumerable.Select(output.Lines, l => l.Content)).Trim();
 
             if (output.ExitCode != 0)
@@ -228,7 +242,7 @@ namespace Streamarr.Core.Download.YtDlp
             _logger.Debug("Getting video info: {0}", videoUrl);
 
             var args = BuildMetadataArgs(videoUrl);
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment());
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), LookupTimeout);
 
             if (output.ExitCode != 0)
             {
@@ -253,7 +267,14 @@ namespace Streamarr.Core.Download.YtDlp
                 ? $" --cookies {Quote(cookiesFilePath)}"
                 : string.Empty;
             var args = $"--print availability --no-playlist --socket-timeout 15{cookieArg} {Quote(url)}";
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment());
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), LookupTimeout);
+
+            if (output.TimedOut)
+            {
+                // Says nothing about access, so report it as transient like a rate limit.
+                _logger.Warn("ProbeVideoAccessibility({0}) — timed out, skipping", videoId);
+                return Streamarr.Core.MetadataSource.ContentAccessibilityResult.RateLimited();
+            }
 
             if (output.ExitCode != 0)
             {
@@ -317,7 +338,7 @@ namespace Streamarr.Core.Download.YtDlp
             _logger.Debug("Getting channel info: {0}", channelUrl);
 
             var args = $"--dump-single-json --flat-playlist --skip-download --playlist-end 1 --socket-timeout 30 --extractor-args \"youtubetab:skip=authcheck\" {Quote(channelUrl)}";
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment());
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), LookupTimeout);
 
             if (output.ExitCode != 0)
             {
@@ -428,7 +449,7 @@ namespace Streamarr.Core.Download.YtDlp
             argParts.Add(Quote(url));
 
             var args = string.Join(" ", argParts);
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment());
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), FullListingTimeout);
 
             // Parse stdout first regardless of exit code — yt-dlp outputs JSON for each video
             // as it processes them; a non-zero exit means one or more videos errored, but the
@@ -496,7 +517,7 @@ namespace Streamarr.Core.Download.YtDlp
             argParts.Add(Quote(url));
 
             var args = string.Join(" ", argParts);
-            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment());
+            var output = _processProvider.StartAndCapture(Settings.BinaryPath, args, BuildDenoEnvironment(), ListingTimeout);
 
             if (output.ExitCode != 0)
             {
@@ -615,12 +636,20 @@ namespace Streamarr.Core.Download.YtDlp
             _logger.Info("Starting yt-dlp download: {0}", url);
             _logger.Debug("yt-dlp args: {0}", args);
 
+            using var watchdog = new StallWatchdog(DownloadStallLimit, TimeSpan.FromMinutes(1), () =>
+            {
+                _logger.Warn("yt-dlp printed nothing for {0} while downloading content {1}; stopping it", DownloadStallLimit, contentId);
+                KillActiveDownload(contentId);
+            });
+
             var process = _processProvider.Start(
                 Settings.BinaryPath,
                 args,
                 BuildDenoEnvironment(),
                 line =>
                 {
+                    watchdog.Touch();
+
                     if (string.IsNullOrWhiteSpace(line))
                     {
                         return;
@@ -661,6 +690,8 @@ namespace Streamarr.Core.Download.YtDlp
                 },
                 line =>
                 {
+                    watchdog.Touch();
+
                     if (!string.IsNullOrWhiteSpace(line))
                     {
                         _logger.Warn("yt-dlp stderr: {0}", line);
@@ -686,6 +717,21 @@ namespace Streamarr.Core.Download.YtDlp
             var exitCode = process.ExitCode;
             var success = exitCode == 0 && !string.IsNullOrEmpty(outputFile);
             long fileSize = 0;
+
+            if (watchdog.Stalled)
+            {
+                errors.Add($"Stopped after {DownloadStallLimit} without any output");
+            }
+
+            // yt-dlp exits non-zero for any error along the way, e.g. a thumbnail that could not be
+            // embedded or a stream that went private right after it ended. The merged file only gets
+            // its final name once merging is done, so if it is there the recording was captured.
+            // Discarding it loses streams that are not archived.
+            if (!success && isLive && IsCompleteCapture(mergedFile, fragmentFiles))
+            {
+                _logger.Warn("yt-dlp exited with {0} after merging {1}; keeping the merged file", exitCode, mergedFile);
+                success = true;
+            }
 
             if (success && _diskProvider.FileExists(outputFile))
             {
@@ -742,26 +788,50 @@ namespace Streamarr.Core.Download.YtDlp
                 }
             }
 
-            if (_activeDownloads.TryGetValue(contentId, out var process))
+            if (_activeDownloads.ContainsKey(contentId))
             {
-                _logger.Info("Cancelling download for content {0} (PID {1})", contentId, process.Id);
-
-                try
-                {
-                    // Kill the entire process tree so child processes (e.g. ffmpeg spawned
-                    // during live recording) are also terminated. Without this, ffmpeg keeps
-                    // the stdout/stderr pipe open and WaitForExit() never returns.
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception ex)
-                {
-                    _logger.Warn(ex, "Failed to kill yt-dlp process for content {0}", contentId);
-                }
+                _logger.Info("Cancelling download for content {0}", contentId);
+                KillActiveDownload(contentId);
             }
             else
             {
                 _logger.Debug("No active download found for content {0}", contentId);
             }
+        }
+
+        private void KillActiveDownload(int contentId)
+        {
+            if (!_activeDownloads.TryGetValue(contentId, out var process))
+            {
+                return;
+            }
+
+            try
+            {
+                // Kill the entire process tree so child processes (e.g. ffmpeg spawned
+                // during live recording) are also terminated. Without this, ffmpeg keeps
+                // the stdout/stderr pipe open and WaitForExit() never returns.
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, "Failed to kill yt-dlp process for content {0}", contentId);
+            }
+        }
+
+        private bool IsCompleteCapture(string mergedFile, List<string> fragmentFiles)
+        {
+            if (string.IsNullOrEmpty(mergedFile) || !_diskProvider.FileExists(mergedFile))
+            {
+                return false;
+            }
+
+            // Without -k the streams are gone after a merge, leaving nothing to compare with.
+            var streamTotal = fragmentFiles
+                .Where(f => f != mergedFile && _diskProvider.FileExists(f))
+                .Sum(f => _diskProvider.GetFileSize(f));
+
+            return _diskProvider.GetFileSize(mergedFile) >= streamTotal * YtDlpFileClassifier.CompleteCaptureRatio;
         }
 
         private void CleanUpLiveFragments(string mergedFile, List<string> fragmentFiles, long mergedSize)
@@ -783,7 +853,7 @@ namespace Streamarr.Core.Download.YtDlp
                 fragmentTotal,
                 ratio);
 
-            if (ratio >= 0.85)
+            if (ratio >= YtDlpFileClassifier.CompleteCaptureRatio)
             {
                 foreach (var fragment in fragmentFiles)
                 {

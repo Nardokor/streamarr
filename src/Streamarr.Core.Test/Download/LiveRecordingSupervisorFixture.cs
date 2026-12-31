@@ -12,6 +12,7 @@ using Streamarr.Core.Download;
 using Streamarr.Core.Download.YtDlp;
 using Streamarr.Core.MetadataSource;
 using Streamarr.Core.Test.Framework;
+using Streamarr.Test.Common;
 
 namespace Streamarr.Core.Test.Download
 {
@@ -284,6 +285,64 @@ namespace Streamarr.Core.Test.Download
             Assert.That(Subject.IsSupervising(_request.ContentId), Is.False);
             Subject.Supervise(_request);
             Assert.That(Subject.IsSupervising(_request.ContentId), Is.False);
+        }
+
+        private void GivenFolder(params (string Name, long Size)[] files)
+        {
+            var disk = Mocker.GetMock<IDiskProvider>();
+            disk.Setup(d => d.FolderExists("/media/test")).Returns(true);
+            disk.Setup(d => d.GetFiles("/media/test", false)).Returns(files.Select(f => "/media/test/" + f.Name).ToArray());
+
+            foreach (var file in files)
+            {
+                disk.Setup(d => d.FileExists("/media/test/" + file.Name)).Returns(true);
+                disk.Setup(d => d.GetFileSize("/media/test/" + file.Name)).Returns(file.Size);
+            }
+        }
+
+        private void VerifyDeleted(string name, bool deleted) =>
+            Mocker.GetMock<IDiskProvider>().Verify(d => d.DeleteFile("/media/test/" + name), deleted ? Times.Once() : Times.Never());
+
+        [Test]
+        public void should_sweep_leftovers_of_a_stream_that_was_renamed_while_live()
+        {
+            GivenFolder(("live.mp4", 1000), ("live.f299.mp4", 900), ("Old title [live123].f299.mp4", 900), ("Other [abc].f299.mp4", 900));
+            ScriptDownloads(Merged());
+            SetupProbe(ContentType.Vod);
+
+            Subject.Supervise(_request);
+
+            VerifyDeleted("live.mp4", false);
+            VerifyDeleted("live.f299.mp4", true);
+            VerifyDeleted("Old title [live123].f299.mp4", true);
+            VerifyDeleted("Other [abc].f299.mp4", false);
+        }
+
+        [Test]
+        public void should_keep_leftovers_that_hold_more_than_the_capture()
+        {
+            GivenFolder(("live.mp4", 1000), ("live.f299.mp4.part", 9000));
+            ScriptDownloads(Merged());
+            SetupProbe(ContentType.Vod);
+
+            Subject.Supervise(_request);
+
+            VerifyDeleted("live.f299.mp4.part", false);
+            ExceptionVerification.IgnoreWarns();
+        }
+
+        [Test]
+        public void should_keep_partial_files_when_the_final_pass_fails()
+        {
+            ScriptDownloads(Failed());
+            SetupProbe(ContentType.Vod);
+
+            Subject.Supervise(_request);
+
+            Mocker.GetMock<IYtDlpClient>().Verify(
+                c => c.DownloadHeld(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<Action<YtDlpProgress>>(), It.IsAny<Action>(), It.IsAny<string>(), It.IsAny<string>(), false, It.IsAny<bool>()),
+                Times.Never);
+            ExceptionVerification.IgnoreWarns();
         }
 
         // Controllable clock: Wait advances virtual time and counts calls so backoff is observable

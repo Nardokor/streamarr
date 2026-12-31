@@ -6,7 +6,8 @@ namespace Streamarr.Core.Creators.Commands
     {
         public int? CreatorId { get; set; }
 
-        public override bool SendUpdatesToClient => true;
+        // The scheduled check runs every few minutes; only report on checks someone asked for.
+        public override bool SendUpdatesToClient => CreatorId.HasValue;
 
         // A check of one creator must not postpone the scheduled check of all creators.
         public override bool UpdateScheduledTask => !CreatorId.HasValue;

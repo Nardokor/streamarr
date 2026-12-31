@@ -81,11 +81,11 @@ namespace Streamarr.Core.Jobs
                         TypeName = typeof(RefreshCreatorCommand).FullName
                     },
 
-                    // WebSub does not notify when a stream ends, so tracked live and upcoming
-                    // items need their own check. Costs one API call per channel that has any.
+                    // Only looks at channels with a stream that is live or due to start, at one API
+                    // call each. See CheckLiveStreamsCommandExecutor.
                     new ScheduledTask
                     {
-                        Interval = 60,
+                        Interval = 10,
                         TypeName = typeof(CheckLiveStreamsCommand).FullName
                     },
 

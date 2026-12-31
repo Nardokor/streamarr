@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Streamarr.Core.Datastore;
@@ -15,6 +16,7 @@ namespace Streamarr.Core.Content
         List<Content> GetAllDownloadedOrMirrored();
         List<Content> GetAllDownloading();
         List<Content> GetAllLiveNow();
+        List<Content> GetUpcomingBetween(DateTime startUtc, DateTime endUtc);
         List<Content> GetAllRecording();
         List<Content> GetAllWanted();
     }
@@ -53,6 +55,11 @@ namespace Streamarr.Core.Content
             // ContentType transitions from Live → Vod when a stream ends, so any
             // remaining Live item is genuinely airing right now regardless of status.
             return Query(c => c.ContentType == ContentType.Live);
+        }
+
+        public List<Content> GetUpcomingBetween(DateTime startUtc, DateTime endUtc)
+        {
+            return Query(c => c.ContentType == ContentType.Upcoming && c.AirDateUtc >= startUtc && c.AirDateUtc <= endUtc);
         }
 
         public List<Content> GetAllDownloaded()

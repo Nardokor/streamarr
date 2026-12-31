@@ -6,9 +6,9 @@ using Streamarr.Core.MetadataSource;
 
 namespace Streamarr.Core.Creators.Commands
 {
-    // Fourthwall doesn't tell us about new posts, and its streams are unlisted, so YouTube doesn't
-    // either. Waiting for the daily refresh would miss streams posted shortly before they start.
-    public class ScanFourthwallCommandExecutor : IExecute<ScanFourthwallCommand>
+    // Fourthwall and Patreon don't tell us about new posts, and their streams are unlisted, so YouTube
+    // doesn't either. Waiting for the daily refresh would miss streams posted shortly before they start.
+    public class ScanPlatformCommandExecutor : IExecute<ScanFourthwallCommand>, IExecute<ScanPatreonCommand>
     {
         private readonly ICreatorService _creatorService;
         private readonly IChannelService _channelService;
@@ -16,11 +16,11 @@ namespace Streamarr.Core.Creators.Commands
         private readonly IManageCommandQueue _commandQueueManager;
         private readonly Logger _logger;
 
-        public ScanFourthwallCommandExecutor(ICreatorService creatorService,
-                                             IChannelService channelService,
-                                             IMetadataSourceFactory metadataSourceFactory,
-                                             IManageCommandQueue commandQueueManager,
-                                             Logger logger)
+        public ScanPlatformCommandExecutor(ICreatorService creatorService,
+                                           IChannelService channelService,
+                                           IMetadataSourceFactory metadataSourceFactory,
+                                           IManageCommandQueue commandQueueManager,
+                                           Logger logger)
         {
             _creatorService = creatorService;
             _channelService = channelService;
@@ -31,7 +31,17 @@ namespace Streamarr.Core.Creators.Commands
 
         public void Execute(ScanFourthwallCommand message)
         {
-            if (_metadataSourceFactory.GetByPlatform(PlatformType.Fourthwall) == null)
+            Scan(PlatformType.Fourthwall);
+        }
+
+        public void Execute(ScanPatreonCommand message)
+        {
+            Scan(PlatformType.Patreon);
+        }
+
+        private void Scan(PlatformType platform)
+        {
+            if (_metadataSourceFactory.GetByPlatform(platform) == null)
             {
                 return;
             }
@@ -39,19 +49,19 @@ namespace Streamarr.Core.Creators.Commands
             var creatorIds = _creatorService.GetMonitoredCreators().Select(c => c.Id).ToHashSet();
 
             var dueIds = _channelService.GetAllChannels()
-                .Where(c => c.Platform == PlatformType.Fourthwall && c.Monitored && creatorIds.Contains(c.CreatorId))
+                .Where(c => c.Platform == platform && c.Monitored && creatorIds.Contains(c.CreatorId))
                 .Select(c => c.CreatorId)
                 .Distinct()
                 .ToList();
 
-            _logger.Debug("Scanning Fourthwall for {0} creator(s)", dueIds.Count);
+            _logger.Debug("Scanning {0} for {1} creator(s)", platform, dueIds.Count);
 
             foreach (var creatorId in dueIds)
             {
                 _commandQueueManager.Push(new RefreshCreatorCommand
                 {
                     CreatorId = creatorId,
-                    Platform = PlatformType.Fourthwall,
+                    Platform = platform,
                     SuppressMessages = true
                 });
             }

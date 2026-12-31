@@ -11,7 +11,7 @@ using Streamarr.Core.Test.Framework;
 namespace Streamarr.Core.Test.Creators
 {
     [TestFixture]
-    public class ScanFourthwallCommandExecutorFixture : CoreTest<ScanFourthwallCommandExecutor>
+    public class ScanPlatformCommandExecutorFixture : CoreTest<ScanPlatformCommandExecutor>
     {
         [SetUp]
         public void SetUp()
@@ -28,6 +28,7 @@ namespace Streamarr.Core.Test.Creators
                       new Channel { CreatorId = 1, Platform = PlatformType.Fourthwall, Monitored = true },
                       new Channel { CreatorId = 1, Platform = PlatformType.YouTube, Monitored = true },
                       new Channel { CreatorId = 2, Platform = PlatformType.YouTube, Monitored = true },
+                      new Channel { CreatorId = 2, Platform = PlatformType.Patreon, Monitored = true },
                       new Channel { CreatorId = 3, Platform = PlatformType.Fourthwall, Monitored = false },
                       new Channel { CreatorId = 4, Platform = PlatformType.Fourthwall, Monitored = true }
                   });
@@ -49,6 +50,20 @@ namespace Streamarr.Core.Test.Creators
             VerifyPushed(Times.Once());
             Mocker.GetMock<IManageCommandQueue>()
                   .Verify(s => s.Push(It.Is<RefreshCreatorCommand>(c => c.CreatorId == 1 && c.Platform == PlatformType.Fourthwall && !c.UpdateScheduledTask), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()), Times.Once);
+        }
+
+        [Test]
+        public void should_refresh_only_monitored_patreon_channels()
+        {
+            Mocker.GetMock<IMetadataSourceFactory>()
+                  .Setup(f => f.GetByPlatform(PlatformType.Patreon))
+                  .Returns(new Mock<IMetadataSource>().Object);
+
+            Subject.Execute(new ScanPatreonCommand());
+
+            VerifyPushed(Times.Once());
+            Mocker.GetMock<IManageCommandQueue>()
+                  .Verify(s => s.Push(It.Is<RefreshCreatorCommand>(c => c.CreatorId == 2 && c.Platform == PlatformType.Patreon), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()), Times.Once);
         }
 
         [Test]

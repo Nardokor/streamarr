@@ -15,6 +15,10 @@ namespace Streamarr.Core.MetadataSource.Patreon
 {
     public class Patreon : MetadataSourceBase<PatreonSettings>
     {
+        // How far to look back beyond the last sync, as a video can be attached to a post after it was
+        // published. Posts we already have are skipped.
+        private const int LookbackDays = 7;
+
         // Post types that contain downloadable content (yt-dlp Patreon extractor).
         private static readonly HashSet<string> DownloadablePostTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -135,9 +139,11 @@ namespace Streamarr.Core.MetadataSource.Patreon
             bool checkMembership = false,
             DateTime? membersSince = null)
         {
-            _logger.Info("Fetching Patreon posts for campaign {0} (since: {1})", platformId, since?.ToString("u") ?? "all");
+            var cutoff = since?.AddDays(-LookbackDays);
 
-            var posts = _client.GetCampaignPosts(Settings.CookiesFilePath, platformId, since);
+            _logger.Info("Fetching Patreon posts for campaign {0} (since: {1})", platformId, cutoff?.ToString("u") ?? "all");
+
+            var posts = _client.GetCampaignPosts(Settings.CookiesFilePath, platformId, cutoff);
             var results = new List<ContentMetadataResult>();
 
             foreach (var post in posts)
@@ -164,6 +170,14 @@ namespace Streamarr.Core.MetadataSource.Patreon
                 var platformContentId = post.Id;
                 if (YouTubeBackedPostTypes.Contains(attrs.PostType ?? string.Empty))
                 {
+                    // Patreon leaves the link out without access, which includes an expired login. Adding
+                    // the post under its own ID would list it a second time once the link is back.
+                    if (string.IsNullOrWhiteSpace(attrs.Embed?.Url))
+                    {
+                        _logger.Info("Skipping post {0} ('{1}'): its YouTube link is not visible with the current login", post.Id, attrs.Title);
+                        continue;
+                    }
+
                     var youTubeId = ExtractYouTubeId(attrs.Embed?.Url);
                     if (!string.IsNullOrWhiteSpace(youTubeId))
                     {
@@ -172,7 +186,7 @@ namespace Streamarr.Core.MetadataSource.Patreon
                     }
                     else
                     {
-                        _logger.Warn("Post {0} ({1}): could not extract YouTube ID from embed URL '{2}' — will use Patreon post URL", post.Id, attrs.PostType, attrs.Embed?.Url ?? "(null)");
+                        _logger.Warn("Post {0} ({1}): could not extract YouTube ID from embed URL '{2}' — will use Patreon post URL", post.Id, attrs.PostType, attrs.Embed?.Url);
                     }
                 }
 

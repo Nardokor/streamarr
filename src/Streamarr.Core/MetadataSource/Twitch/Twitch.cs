@@ -324,17 +324,8 @@ namespace Streamarr.Core.MetadataSource.Twitch
 
                 var userLogin = id.Substring(LivePrefix.Length);
 
-                TwitchStream stream;
-                try
-                {
-                    stream = CallApi(token =>
-                        _twitchApiClient.GetLiveStream(Settings.ClientId, token, userLogin));
-                }
-                catch (Exception ex)
-                {
-                    _logger.Warn("Could not check Twitch live status for '{0}': {1}", userLogin, ex.Message);
-                    continue;
-                }
+                var stream = CallApi(token =>
+                    _twitchApiClient.GetLiveStream(Settings.ClientId, token, userLogin));
 
                 if (stream == null)
                 {

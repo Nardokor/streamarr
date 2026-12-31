@@ -555,9 +555,22 @@ namespace Streamarr.Core.MetadataSource.YouTube
 
             var videos = _youTubeApiClient.GetVideoDetails(Settings.ApiKey, ids);
 
+            // The API silently leaves out videos that were deleted or made private.
+            var found = videos.Select(v => v.Id).ToHashSet();
+            var removed = ids
+                .Where(id => !found.Contains(id))
+                .Select(id => new ContentStatusUpdate
+                {
+                    PlatformContentId = id,
+                    NewContentType = ContentType.Vod,
+                    ExistsOnPlatform = false
+                });
+
             return videos
                 .Select(MapToStatusUpdate)
-                .OfType<ContentStatusUpdate>();
+                .OfType<ContentStatusUpdate>()
+                .Concat(removed)
+                .ToList();
         }
 
         private static ContentStatusUpdate? MapToStatusUpdate(YoutubeVideo video)

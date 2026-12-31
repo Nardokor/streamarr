@@ -454,6 +454,16 @@ namespace Streamarr.Core.Test.MetadataSource
             result.Should().BeEmpty();
         }
 
+        [Test]
+        public void get_livestream_status_updates_should_report_videos_missing_from_the_api_as_removed()
+        {
+            var result = Subject.GetLivestreamStatusUpdates(new[] { "vid1" }).ToList();
+
+            result.Should().ContainSingle();
+            result[0].PlatformContentId.Should().Be("vid1");
+            result[0].ExistsOnPlatform.Should().BeFalse();
+        }
+
         // ── GetDownloadUrl ────────────────────────────────────────────────────
 
         [Test]

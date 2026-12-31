@@ -1,4 +1,7 @@
+using System;
+using System.Linq;
 using FluentAssertions;
+using Moq;
 using NUnit.Framework;
 using Streamarr.Core.MetadataSource;
 using Streamarr.Core.MetadataSource.Twitch;
@@ -20,6 +23,16 @@ namespace Streamarr.Core.Test.MetadataSource
                     ClientSecret = "test-client-secret",
                 }
             };
+        }
+
+        [Test]
+        public void get_livestream_status_updates_should_throw_when_twitch_is_unreachable()
+        {
+            Mocker.GetMock<ITwitchApiClient>()
+                  .Setup(c => c.GetLiveStream(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+                  .Throws(new InvalidOperationException("Twitch API error 503"));
+
+            Assert.Throws<InvalidOperationException>(() => Subject.GetLivestreamStatusUpdates(new[] { "live:shroud" }).ToList());
         }
 
         // ── GetDownloadUrl ────────────────────────────────────────────────────

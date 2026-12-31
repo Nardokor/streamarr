@@ -21,10 +21,18 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
         // while the login had expired are picked up afterwards.
         private const int LookbackDays = 90;
 
-        // Matches the href on each video card in the listing page. Without access to a video the card
-        // links to the checkout page for its post instead.
+        // The listing holds 24 videos per page. Only a safeguard against paging forever.
+        private const int MaxListingPages = 100;
+
+        // Matches the href on each video card in the listing page, which ends in a name such as
+        // "merry-gamesmas" or in the post's number. Without access to a video the card links to the
+        // checkout page for its post instead.
         private static readonly Regex VideoHrefRegex = new Regex(
-            @"href=""/supporters/(?:(?<locked>payments/checkout/posts)|video_embeds|videos|posts)/(?<id>\d+)(?:[/?][^""]*)?""",
+            @"^[^>]*\shref=""(?<path>/supporters/(?:(?<locked>payments/checkout/posts)|video_embeds|videos|posts)/[^/?""]+)(?:[/?][^""]*)?""",
+            RegexOptions.Compiled);
+
+        private static readonly Regex LoadMoreRegex = new Regex(
+            @"href=""(/supporters/videos/all/index_load_more\?[^""]+)""",
             RegexOptions.Compiled);
 
         // Empty for visitors who are not logged in.
@@ -42,6 +50,11 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
         private static readonly Regex VideoImageRegex = new Regex(
             @"<img class=""video__image""[^>]+src=""([^""]+)""",
+            RegexOptions.Compiled);
+
+        // The video shown on the page. Its description can link to other videos as well.
+        private static readonly Regex YouTubePlayerRegex = new Regex(
+            @"data-youtube-player-video-id-value=""([\w\-]{11})""",
             RegexOptions.Compiled);
 
         // Matches all common YouTube URL formats in links and embedded players
@@ -217,13 +230,11 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                     $"Not logged in to {baseUrl}. The Fourthwall cookies have expired or are missing; upload a new cookies file.");
             }
 
-            var cards = ParseVideoCards(listingHtml);
-            _logger.Info("Found {0} video card(s) on listing page", cards.Count);
+            // On first sync (since=null) fetch all post pages.
+            var cutoff = since?.AddDays(-LookbackDays);
 
-            if (cards.Count == 0)
-            {
-                _logger.Warn("No videos recognised on {0}; the page layout may have changed", listingUrl);
-            }
+            var cards = GetVideoCards(baseUrl, listingUrl, listingHtml, cutoff);
+            _logger.Info("Found {0} video card(s) on {1}", cards.Count, listingUrl);
 
             var locked = cards.Count(c => c.Locked);
             if (locked > 0)
@@ -231,26 +242,10 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                 _logger.Warn("{0} of {1} Fourthwall video(s) are not included in the current membership", locked, cards.Count);
             }
 
-            // On first sync (since=null) fetch all post pages.
-            var cutoff = since?.AddDays(-LookbackDays);
-
             var results = new List<ContentMetadataResult>();
 
             foreach (var card in cards)
             {
-                var estimatedDate = ParseRelativeDate(card.RelativeDate);
-
-                if (cutoff.HasValue && estimatedDate.HasValue && estimatedDate.Value < cutoff.Value)
-                {
-                    // Listing is newest-first; first card past the cutoff means all remaining are older.
-                    _logger.Debug(
-                        "Post {0} estimated at {1} is older than cutoff {2} — stopping",
-                        card.PostId,
-                        estimatedDate.Value.ToString("u"),
-                        cutoff.Value.ToString("u"));
-                    break;
-                }
-
                 if (card.Locked)
                 {
                     continue;
@@ -258,11 +253,11 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
                 try
                 {
-                    var postUrl = $"{baseUrl}/supporters/posts/{card.PostId}";
-                    var post = GetPost(postUrl, estimatedDate);
+                    var postUrl = baseUrl + card.Path;
+                    var post = GetPost(postUrl, card.EstimatedDate);
                     if (post == null)
                     {
-                        _logger.Warn("No YouTube URL found in Fourthwall post {0} ('{1}') — skipping", card.PostId, card.Title);
+                        _logger.Warn("No YouTube URL found in Fourthwall post {0} ('{1}') — skipping", card.Path, card.Title);
                         continue;
                     }
 
@@ -279,16 +274,66 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                         IsAccessible = true
                     });
 
-                    _logger.Debug("Post {0}: YouTube ID={1}, Date={2}", card.PostId, post.YouTubeId, post.Date?.ToString("u") ?? "unknown");
+                    _logger.Debug("Post {0}: YouTube ID={1}, Date={2}", card.Path, post.YouTubeId, post.Date?.ToString("u") ?? "unknown");
                 }
                 catch (Exception ex)
                 {
-                    _logger.Warn(ex, "Failed to fetch post {0}", card.PostId);
+                    _logger.Warn(ex, "Failed to fetch post {0}", card.Path);
                 }
             }
 
             _logger.Info("GetNewContent for Fourthwall {0}: {1} item(s)", platformUrl, results.Count);
             return results;
+        }
+
+        private List<VideoCard> GetVideoCards(string baseUrl, string listingUrl, string html, DateTime? cutoff)
+        {
+            var cards = new List<VideoCard>();
+            var seen = new HashSet<string>();
+
+            for (var page = 1; page <= MaxListingPages; page++)
+            {
+                var found = ParseVideoCards(html);
+
+                if (page == 1 && found.Count == 0)
+                {
+                    _logger.Warn("No videos recognised on {0}; the page layout may have changed", listingUrl);
+                }
+
+                foreach (var card in found)
+                {
+                    // Listing is newest-first; first card past the cutoff means all remaining are older.
+                    if (card.EstimatedDate < cutoff)
+                    {
+                        _logger.Debug("Post {0} ({1}) is older than cutoff {2:u} — stopping", card.Path, card.EstimatedDate, cutoff);
+                        return cards;
+                    }
+
+                    if (seen.Add(card.Path))
+                    {
+                        cards.Add(card);
+                    }
+                }
+
+                var loadMore = LoadMoreRegex.Match(html);
+                if (!loadMore.Success || !seen.Add(loadMore.Groups[1].Value))
+                {
+                    return cards;
+                }
+
+                try
+                {
+                    html = _client.FetchTurboStream(Settings.CookiesFilePath, baseUrl + WebUtility.HtmlDecode(loadMore.Groups[1].Value));
+                }
+                catch (Exception ex)
+                {
+                    // The newest videos matter most, so carry on with the ones already found.
+                    _logger.Warn(ex, "Failed to load older videos from {0}", listingUrl);
+                    return cards;
+                }
+            }
+
+            return cards;
         }
 
         // Posts hardly change once they are a few days old, so don't load them on every hourly scan.
@@ -358,19 +403,19 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
         private sealed class VideoCard
         {
-            public string PostId { get; }
+            public string Path { get; }
             public string Title { get; }
             public string ThumbnailUrl { get; }
-            public string RelativeDate { get; }
+            public DateTime? EstimatedDate { get; }
             public bool Locked { get; }
 
-            public VideoCard(string postId, string title, string thumbnailUrl, string relativeDate, bool locked)
+            public VideoCard(string path, string title, string thumbnailUrl, DateTime? estimatedDate, bool locked)
             {
                 Locked = locked;
-                PostId = postId;
+                Path = path;
                 Title = title;
                 ThumbnailUrl = thumbnailUrl;
-                RelativeDate = relativeDate;
+                EstimatedDate = estimatedDate;
             }
         }
 
@@ -394,12 +439,17 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                     continue;
                 }
 
-                var postId = hrefMatch.Groups["id"].Value;
+                var path = hrefMatch.Groups["path"].Value;
                 var title = WebUtility.HtmlDecode(VideoTitleRegex.Match(seg).Groups[1].Value.Trim());
                 var relativeDate = VideoInfoRegex.Match(seg).Groups[1].Value.Trim();
                 var thumbnailUrl = WebUtility.HtmlDecode(VideoImageRegex.Match(seg).Groups[1].Value);
 
-                cards.Add(new VideoCard(postId, title, thumbnailUrl, relativeDate, hrefMatch.Groups["locked"].Success));
+                cards.Add(new VideoCard(path, title, thumbnailUrl, ParseRelativeDate(relativeDate), hrefMatch.Groups["locked"].Success));
+            }
+
+            if (cards.Count > 0 && cards.Count < segments.Length - 1)
+            {
+                _logger.Warn("{0} of {1} Fourthwall video(s) could not be read; the page layout may have changed", segments.Length - 1 - cards.Count, segments.Length - 1);
             }
 
             return cards;
@@ -407,7 +457,12 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
         private static string? ExtractYouTubeId(string html)
         {
-            var match = YouTubeIdRegex.Match(html);
+            var match = YouTubePlayerRegex.Match(html);
+            if (!match.Success)
+            {
+                match = YouTubeIdRegex.Match(html);
+            }
+
             return match.Success ? match.Groups[1].Value : null;
         }
 

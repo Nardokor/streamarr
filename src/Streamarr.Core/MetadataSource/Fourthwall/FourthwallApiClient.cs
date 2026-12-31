@@ -9,6 +9,9 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
     public interface IFourthwallApiClient
     {
         string FetchHtml(string cookiesFilePath, string url);
+
+        // For "load more" links, which refuse ordinary page requests.
+        string FetchTurboStream(string cookiesFilePath, string url);
     }
 
     public class FourthwallApiClient : IFourthwallApiClient
@@ -22,6 +25,16 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
         public string FetchHtml(string cookiesFilePath, string url)
         {
+            return Fetch(cookiesFilePath, url, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+        }
+
+        public string FetchTurboStream(string cookiesFilePath, string url)
+        {
+            return Fetch(cookiesFilePath, url, "text/vnd.turbo-stream.html, text/html, application/xhtml+xml");
+        }
+
+        private string Fetch(string cookiesFilePath, string url, string accept)
+        {
             var cookieContainer = LoadCookies(cookiesFilePath);
             var handler = new HttpClientHandler
             {
@@ -32,7 +45,7 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
             using var client = new HttpClient(handler);
             client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            client.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+            client.DefaultRequestHeaders.Add("Accept", accept);
             client.DefaultRequestHeaders.Add("Accept-Language", "en-US,en;q=0.5");
 
             using var response = client.GetAsync(url).GetAwaiter().GetResult();

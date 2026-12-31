@@ -98,6 +98,20 @@ namespace Streamarr.Core.Test.MetadataSource
                   .Verify(c => c.FetchHtml(It.IsAny<string>(), Site + "supporters/posts/2"), Times.Never);
         }
 
+        [TestCase("7 days ago", 1)]
+        [TestCase("about 5 hours ago", 2)]
+        public void should_only_reload_recent_posts(string age, int expectedLoads)
+        {
+            GivenListing("123", Card(1, age));
+            GivenPost(1, "https://youtu.be/dQw4w9WgXcQ");
+
+            GetNewContent().Should().ContainSingle();
+            GetNewContent().Should().ContainSingle(c => c.PlatformContentId == "dQw4w9WgXcQ" && c.AirDateUtc.HasValue);
+
+            Mocker.GetMock<IFourthwallApiClient>()
+                  .Verify(c => c.FetchHtml(It.IsAny<string>(), Site + "supporters/posts/1"), Times.Exactly(expectedLoads));
+        }
+
         [Test]
         public void should_warn_when_no_video_is_recognised()
         {

@@ -8,6 +8,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using FluentValidation.Results;
 using NLog;
+using Streamarr.Common.Cache;
 using Streamarr.Core.Channels;
 using Streamarr.Core.Content;
 using Streamarr.Core.Validation;
@@ -78,11 +79,13 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private readonly IFourthwallApiClient _client;
+        private readonly ICached<Post> _postCache;
         private readonly Logger _logger;
 
-        public Fourthwall(IFourthwallApiClient client, Logger logger)
+        public Fourthwall(IFourthwallApiClient client, ICacheManager cacheManager, Logger logger)
         {
             _client = client;
+            _postCache = cacheManager.GetCache<Post>(GetType(), "posts");
             _logger = logger;
         }
 
@@ -256,31 +259,27 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
                 try
                 {
                     var postUrl = $"{baseUrl}/supporters/posts/{card.PostId}";
-                    var postHtml = _client.FetchHtml(Settings.CookiesFilePath, postUrl);
-
-                    var youtubeId = ExtractYouTubeId(postHtml);
-                    if (string.IsNullOrWhiteSpace(youtubeId))
+                    var post = GetPost(postUrl, estimatedDate);
+                    if (post == null)
                     {
                         _logger.Warn("No YouTube URL found in Fourthwall post {0} ('{1}') — skipping", card.PostId, card.Title);
                         continue;
                     }
 
-                    var absoluteDate = ParseAbsoluteDate(postHtml);
-
                     results.Add(new ContentMetadataResult
                     {
-                        PlatformContentId = youtubeId,
+                        PlatformContentId = post.YouTubeId,
                         PlatformChannelId = platformId,
                         PlatformChannelTitle = card.Title,
                         ContentType = ContentType.Video,
                         Title = card.Title,
                         Description = string.Empty,
                         ThumbnailUrl = card.ThumbnailUrl,
-                        AirDateUtc = absoluteDate,
+                        AirDateUtc = post.Date,
                         IsAccessible = true
                     });
 
-                    _logger.Debug("Post {0}: YouTube ID={1}, Date={2}", card.PostId, youtubeId, absoluteDate?.ToString("u") ?? "unknown");
+                    _logger.Debug("Post {0}: YouTube ID={1}, Date={2}", card.PostId, post.YouTubeId, post.Date?.ToString("u") ?? "unknown");
                 }
                 catch (Exception ex)
                 {
@@ -290,6 +289,33 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
 
             _logger.Info("GetNewContent for Fourthwall {0}: {1} item(s)", platformUrl, results.Count);
             return results;
+        }
+
+        // Posts hardly change once they are a few days old, so don't load them on every hourly scan.
+        // Recent ones are always loaded: a link may be added or replaced before the stream starts.
+        private Post? GetPost(string postUrl, DateTime? estimatedDate)
+        {
+            var isSettled = estimatedDate < DateTime.UtcNow.AddDays(-3);
+            var cached = isSettled ? _postCache.Find(postUrl) : null;
+            if (cached != null)
+            {
+                return cached;
+            }
+
+            var html = _client.FetchHtml(Settings.CookiesFilePath, postUrl);
+            var youtubeId = ExtractYouTubeId(html);
+            if (string.IsNullOrWhiteSpace(youtubeId))
+            {
+                return null;
+            }
+
+            var post = new Post(youtubeId, ParseAbsoluteDate(html));
+            if (isSettled)
+            {
+                _postCache.Set(postUrl, post, TimeSpan.FromDays(1));
+            }
+
+            return post;
         }
 
         // ── Single / batch lookup ──────────────────────────────────────────────
@@ -317,6 +343,18 @@ namespace Streamarr.Core.MetadataSource.Fourthwall
         }
 
         // ── Parsing helpers ────────────────────────────────────────────────────
+
+        private sealed class Post
+        {
+            public string YouTubeId { get; }
+            public DateTime? Date { get; }
+
+            public Post(string youTubeId, DateTime? date)
+            {
+                YouTubeId = youTubeId;
+                Date = date;
+            }
+        }
 
         private sealed class VideoCard
         {

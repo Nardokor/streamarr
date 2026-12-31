@@ -91,6 +91,12 @@ namespace Streamarr.Core.Jobs
 
                     new ScheduledTask
                     {
+                        Interval = 60,
+                        TypeName = typeof(ScanFourthwallCommand).FullName
+                    },
+
+                    new ScheduledTask
+                    {
                         Interval = 5,
                         TypeName = typeof(MessagingCleanupCommand).FullName
                     },

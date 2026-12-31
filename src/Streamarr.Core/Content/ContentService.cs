@@ -103,16 +103,15 @@ namespace Streamarr.Core.Content
 
         public void AddContents(List<Content> contents)
         {
-            if (contents.Count == 0)
-            {
-                return;
-            }
-
             _repo.InsertMany(contents);
 
-            // InsertMany publishes no model events, so open pages would never learn about the new
-            // items. Clients reload the whole list on any content event, so one is enough.
-            _eventAggregator.PublishEvent(new ModelEvent<Content>(contents[0], ModelAction.Created));
+            // InsertMany doesn't publish model events, so the UI never hears about
+            // content added during a sync. One event is enough: clients respond by
+            // re-fetching the creator's content list.
+            if (contents.Count > 0)
+            {
+                _eventAggregator.PublishEvent(new ModelEvent<Content>(contents[0], ModelAction.Created));
+            }
         }
 
         public Content UpdateContent(Content content)
